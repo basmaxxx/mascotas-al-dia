@@ -68,6 +68,7 @@ function leerConfig(contenido) {
   const valor = (nombre) => (env[nombre] || '').trim();
   const modo = (valor('MODO') || 'simulado').toLowerCase();
   const hora = (nombre, porDefecto) => (valor(nombre) === '' ? porDefecto : /^\d{1,2}$/.test(valor(nombre)) ? Number(valor(nombre)) : NaN);
+  const numero = (nombre, porDefecto) => (valor(nombre) === '' ? porDefecto : /^\d{1,5}$/.test(valor(nombre)) ? Number(valor(nombre)) : NaN);
   const c = {
     modo: modo === 'meta' ? 'meta' : 'simulado',
     token: valor('META_TOKEN'),
@@ -77,18 +78,57 @@ function leerConfig(contenido) {
     palabra: valor('META_VERIFY_TOKEN'),
     desde: hora('HORA_DESDE', 9),
     hasta: hora('HORA_HASTA', 20),
+    uso: valor('USO').toLowerCase() || 'demo',
+    usoElegido: valor('USO') !== '',
+    tope: numero('TOPE_DIARIO', 50),
+    direccion: valor('DIRECCION').replace(/\/+$/, ''),
+    puertoApp: numero('PUERTO_APP', 8787),
+    puertoWebhook: numero('PUERTO_WEBHOOK', 8788),
+    copiaCarpeta: valor('COPIA_CARPETA'),
+    copiaClave: valor('COPIA_CLAVE'),
+    zona: valor('ZONA_HORARIA'),
     problema: null,
+    grave: null,
   };
+  // Con esto mal no se puede ni abrir: podría mostrar otros datos o quedar expuesto.
+  const puerto = (n) => n >= 1 && n <= 65535;
+  if (!['demo', 'produccion'].includes(c.uso)) c.grave = 'USO tiene que ser "demo" o "produccion" en .env.';
+  else if (c.direccion && !/^https:\/\/[a-z0-9.-]+(:\d+)?$/.test(c.direccion)) c.grave = 'DIRECCION tiene que empezar con https:// y terminar en el dominio, por ejemplo https://turnos.ejemplo.com.';
+  else if (c.direccion && c.uso !== 'produccion') c.grave = 'DIRECCION es solo para producción: la demo no pide contraseña y no se puede publicar.';
+  else if (!puerto(c.puertoApp) || !puerto(c.puertoWebhook) || c.puertoApp === c.puertoWebhook) c.grave = 'Revisá PUERTO_APP y PUERTO_WEBHOOK en .env: son dos números distintos.';
+  else if (c.zona && !zonaValida(c.zona)) c.grave = 'ZONA_HORARIA no existe. Por ejemplo: America/Argentina/Buenos_Aires.';
+  if (c.grave) return c;
   if (!['meta', 'simulado'].includes(modo)) c.problema = 'MODO tiene que ser "simulado" o "meta" en .env.';
   else if (!(c.desde >= 0 && c.desde < c.hasta && c.hasta <= 24)) {
     c.problema = 'Revisá HORA_DESDE y HORA_HASTA en .env: van de 0 a 24 y la primera es menor.';
-  } else if (modo === 'meta') {
+  } else if (!(c.tope >= 1)) c.problema = 'TOPE_DIARIO tiene que ser un número mayor que cero en .env.';
+  else if (modo === 'meta') {
     const faltan = [['META_TOKEN', c.token], ['META_PHONE_NUMBER_ID', c.telefonoId]].filter(([, v]) => !v).map(([n]) => n);
     if (faltan.length) c.problema = `Falta ${faltan.join(' y ')} en .env. Hasta entonces no se manda nada.`;
     else if (!/^[\x21-\x7e]+$/.test(c.token)) c.problema = 'META_TOKEN está mal copiado en .env.';
     else if (!/^\d+$/.test(c.telefonoId)) c.problema = 'META_PHONE_NUMBER_ID tiene que ser solo números. No es el teléfono: es el identificador.';
   }
   return c;
+}
+
+function zonaValida(zona) {
+  try {
+    return Boolean(new Intl.DateTimeFormat('es', { timeZone: zona }));
+  } catch (_) {
+    return false;
+  }
+}
+
+// Un servidor suele venir en hora de Londres: los recordatorios saldrían a cualquier hora.
+function fijarZona({ zona }) {
+  if (zona) process.env.TZ = zona;
+  else if (process.platform !== 'win32' && !process.env.TZ) process.env.TZ = 'America/Argentina/Buenos_Aires';
+}
+
+// Cada veterinaria tiene su carpeta, con su .env y sus datos: node servidor/servidor.js --carpeta <carpeta>
+function carpetaDeInstalacion(argumentos = process.argv) {
+  const i = argumentos.indexOf('--carpeta');
+  return i > 0 && argumentos[i + 1] ? path.resolve(argumentos[i + 1]) : path.join(__dirname, '..');
 }
 
 // Un .env que falta equivale a uno vacío: modo simulado.
@@ -260,5 +300,5 @@ function leerWebhook(cuerpo, telefonoId) {
 }
 
 module.exports = {
-  leerConfig, leerArchivoEnv, crearCliente, sanear, formatoAlternativo, numerosPosibles, motivoDe, firmaValida, igualSeguro, leerWebhook, DE_CUENTA, DE_PLANTILLA,
+  leerConfig, leerArchivoEnv, carpetaDeInstalacion, fijarZona, crearCliente, sanear, formatoAlternativo, numerosPosibles, motivoDe, firmaValida, igualSeguro, leerWebhook, DE_CUENTA, DE_PLANTILLA,
 };

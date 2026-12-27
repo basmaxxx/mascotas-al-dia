@@ -466,7 +466,7 @@ test('cada respuesta cambia solo lo que tiene que cambiar', () => {
     ['pregunta', { texto: 'A' }, { notas: [...notas, { tipo: 'pregunta', texto: 'A' }] }],
     ['llega_tarde', { texto: 'B' }, { notas: [...notas, { tipo: 'llega_tarde', texto: 'B' }] }],
     ['no_contesta', { texto: 'C' }, { notas: [...notas, { tipo: 'no_contesta', texto: 'C' }] }],
-    ['numero_equivocado', null, { estado: 'pendiente', avisos: 0 }, { telefonoMal: true }],
+    ['numero_equivocado', null, { estado: 'pendiente', avisos: 0 }, { telefonoMal: true }, { estado: 'pendiente', avisos: 0 }],
     ['fallecio', null, { estado: 'cancelado' }, { activa: false }, { estado: 'cancelado' }],
   ];
   for (const [respuesta, datos, enTurno, enMascota = {}, enOtroTurno = {}] of casos) {
@@ -543,11 +543,14 @@ test('numero_equivocado marca todas las mascotas con el mismo destino', () => {
   assert.deepEqual(marcadas('m6'), ['m6']);
 });
 
-test('corregirTelefono rechaza el número equivocado y en las propias cambia solo esa', () => {
-  const e = estado({ mascotas: [mascota('m1', { telefonoMal: true }), mascota('m3', { telefonoMal: true })] });
+test('corregirTelefono rechaza el número equivocado y cambia todas las mascotas de esa persona', () => {
+  // La última comparte el número pero es de otra persona: esa no se toca.
+  const e = estado({ mascotas: [mascota('m1', { telefonoMal: true }), mascota('m3', { nombre: 'Uma', telefonoMal: true }),
+    mascota('m4', { dueno: 'Luis Vega', telefonoMal: true })] });
   assert.deepEqual(campos(Core.corregirTelefono(e, 'm1', '+54 9 11 5555-1234')), ['telefono']);
   const r = Core.corregirTelefono(e, 'm1', '11 4444-5678').estado;
-  assert.deepEqual(r, { ...e, mascotas: [mascota('m1', { telefono: '11 4444-5678', numerosMal: [NUMERO] }), e.mascotas[1]] });
+  const corregida = { telefono: '11 4444-5678', numerosMal: [NUMERO] };
+  assert.deepEqual(r, { ...e, mascotas: [mascota('m1', corregida), mascota('m3', { nombre: 'Uma', ...corregida }), e.mascotas[2]] });
   // Si no estaba marcado, volver a escribirlo no es un error.
   assert.equal(Core.corregirTelefono(estado(), 'm1', TEL).ok, true);
 });
@@ -764,9 +767,10 @@ test('marcarTelefonoMal borra los avisos vigentes de todas las mascotas marcadas
   });
   const [p1, v1, v2, v3] = e.preventivos;
   const [m1, m3, m4] = e.mascotas;
-  const r = Core.marcarTelefonoMal(e, 'm1');
+  const r = Core.marcarTelefonoMal(e, 'm1', AHORA);
   assert.deepEqual(r, { ok: true, estado: {
     ...e,
+    turnos: [turno('t1', 'm1', { estado: 'pendiente', avisos: 0 })],
     mascotas: [{ ...m1, telefonoMal: true }, { ...m3, telefonoMal: true }, m4],
     preventivos: [{ ...p1, avisos: 0 }, { ...v1, avisos: 0 }, v2, v3],
   } });
@@ -875,8 +879,8 @@ test('programados arma la cola del envío automático', () => {
   });
   const item = (tipo, id, fecha, listo) => ({ tipo, id, mascotaId: 'm1', fecha, listo });
   assert.deepEqual(Core.programados(e, AHORA), [
-    item('turno', 'hoy', '2026-12-25', true), item('preventivo', 'v1', '2026-12-25', true),
-    item('turno', 'maniana', HOY, true), item('turno', 'despues', '2026-12-31', false),
+    item('turno', 'hoy', '2026-12-25', true), item('turno', 'maniana', HOY, true),
+    item('preventivo', 'v1', '2026-12-25', true), item('turno', 'despues', '2026-12-31', false),
     item('preventivo', 'v2', '2027-01-07', false),
   ]);
 });
@@ -1093,7 +1097,7 @@ test('cargar rechaza ventas rotas y corrige las vacunas', () => {
     assert.equal(con(roto), null, JSON.stringify(roto));
   }
   const vacuna = Core.cargar(JSON.stringify({ ...estado(), preventivos: [preventivo('p1', 'm1', { venta: 'x', meses: 9, vigente: false })] }));
-  assert.deepEqual(vacuna.preventivos, [preventivo('p1', 'm1')]);
+  assert.deepEqual(vacuna.preventivos, [preventivo('p1', 'm1', { vigente: false })]);
   assert.equal(Core.cargar(JSON.stringify({ ...estado(), preventivos: [null] })), null);
 });
 

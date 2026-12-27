@@ -5,7 +5,8 @@
   const CLAVE = 'mascota-al-dia';
   const CLAVE_DIA = 'mascota-al-dia.creada';
   const CLAVE_OTRA_VISITA = 'mascota-al-dia.otra-visita';
-  const VISTAS = ['agenda', 'nuevo', 'vacunas', 'pipetas'];
+  const VISTAS = ['agenda', 'nuevo', 'clientes', 'vacunas', 'pipetas'];
+  const DE_A = 50; // filas que se dibujan de cada lista antes de "Ver más"
   const ANTIPARASITARIOS = { pipeta: 'Pipeta', desparasitacion: 'Comprimido' };
   const TODOS_LOS_TIPOS = ['vacuna', 'pipeta', 'desparasitacion'];
 
@@ -29,7 +30,8 @@
   let mascotaElegida = null;  // mascotaId ya resuelto en el formulario
   let relojAviso = null;
 
-  const ui = { vista: 'agenda', fecha: '', recien: null, centrar: null };
+  // sobreturno: el formulario pide una hora libre. limites: cuántas filas se ven de cada lista.
+  const ui = { vista: 'agenda', fecha: '', recien: null, recienDesde: 0, centrar: null, sobreturno: false, limites: {} };
 
   /* ---------- Utilidades ---------- */
 
@@ -61,8 +63,8 @@
   const manana = () => Core.sumarDias(hoy(), 1);
   const plural = (n, uno, varios) => n + ' ' + (n === 1 ? uno : varios);
   const mayuscula = (texto) => texto.charAt(0).toUpperCase() + texto.slice(1);
-  const mascotaDe = (id) => estado.mascotas.find((m) => m.id === id);
-  const turnoDe = (id) => estado.turnos.find((t) => t.id === id);
+  const mascotaDe = (id) => Core.buscar(estado.mascotas, id);
+  const turnoDe = (id) => Core.buscar(estado.turnos, id);
 
   function horaActual() {
     const ahora = new Date();
@@ -97,6 +99,58 @@
     return amba ? '+54 9 11 ' + amba[1] + '-' + amba[2] : '+' + numero.replace(/^549(\d{3})(\d{3})(\d{4})$/, '54 9 $1 $2 $3');
   }
 
+  /* ---------- Movimiento ---------- */
+
+  // Las duraciones viven en el CSS. Con movimiento reducido valen 0.
+  const duracion = (nombre) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(nombre)) || 0;
+
+  // Repite una animación de entrada aunque el elemento ya la haya tenido.
+  function animar(el, clase) {
+    el.classList.remove('entra-adelante', 'entra-atras', 'sacudida');
+    void el.offsetWidth;
+    el.classList.add(clase);
+  }
+
+  // Terminada, la clase sale: si quedara, la animación se repetiría al ocultar y volver a mostrar la sección.
+  function limpiarAnimacion(evento) {
+    evento.target.classList.remove('entra-adelante', 'entra-atras', 'sacudida');
+  }
+
+  /*
+   * Las listas se rehacen enteras en cada dibujo, a veces en medio de una animación. Por eso se recuerda
+   * cuándo empezó: el elemento nuevo la retoma donde iba, y lo que no cambió no se vuelve a animar.
+   */
+  const ultimos = new Map(); // clave → { valor, desde }
+  let cerroHoja = -Infinity;
+
+  function animarCambio(el, clave, valor) {
+    const previo = ultimos.get(clave);
+    if (!previo) ultimos.set(clave, { valor, desde: -Infinity });
+    else if (previo.valor !== valor) ultimos.set(clave, { valor, desde: cuandoSeVea() });
+    retomar(el, 'cambia', ultimos.get(clave).desde, duracion('--text-swap-dur'));
+    return el;
+  }
+
+  // Si la hoja se está cerrando, espera a que deje ver lo que hay abajo.
+  const cuandoSeVea = () => Math.max(performance.now(), cerroHoja + duracion('--sheet-close-dur') / 2);
+
+  function retomar(el, clase, desde, dura) {
+    const pasado = performance.now() - desde;
+    if (pasado >= dura) return;
+    el.classList.add(clase);
+    el.style.animationDelay = -pasado + 'ms';
+  }
+
+  function marcarRecien(id) {
+    ui.recien = id;
+    ui.recienDesde = cuandoSeVea();
+  }
+
+  function conEntrada(fila, id) {
+    if (id === ui.recien) retomar(fila, 'fila-entra', ui.recienDesde, Math.max(duracion('--rows-enter'), duracion('--rows-flash-dur')));
+    return fila;
+  }
+
   /* ---------- Datos guardados ---------- */
 
   function guardar() {
@@ -113,13 +167,16 @@
       guardaBien = true;
     } catch (error) {
       guardaBien = false; // sigue funcionando en memoria
+      $('pie').textContent = 'Este navegador no deja guardar: al cerrar la página se pierde todo.';
     }
   }
 
   function iniciarEstado() {
     let guardado = null;
     try {
-      guardado = Core.cargar(localStorage.getItem(CLAVE));
+      const texto = localStorage.getItem(CLAVE);
+      guardado = Core.cargar(texto);
+      if (texto && !guardado) localStorage.setItem(CLAVE + '.no-se-pudo-leer', texto); // se empieza de nuevo sin pisarlo
       leerDatosDelDia();
     } catch (error) {
       guardaBien = false;
@@ -185,8 +242,11 @@
     estado = nuevo;
     guardar();
     dibujar();
-    if (!callado) mostrarAviso(texto, true);
+    if (!callado) mostrarAviso(texto + sinRespaldo(), true);
   }
+
+  // Si el cambio todavía no quedó en ningún lado, el aviso no puede decir solo "guardado".
+  const sinRespaldo = () => (red && !red.conectada ? ' Falta que vuelva la conexión.' : !red && !guardaBien ? ' Se pierde al cerrar la página.' : '');
 
   async function deshacer() {
     if (!anterior) return;
@@ -220,30 +280,46 @@
 
   /* ---------- Programa de envío automático ---------- */
 
-  // Solo existe cuando la app se abre desde el programa de la notebook. Si no, "red" queda en null y no se consulta nada.
-  const DESDE_EL_PROGRAMA = location.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(location.hostname);
+  // Solo existe cuando la app la sirve el programa, que marca la página. Si no, "red" queda en null y no se consulta nada.
+  const DESDE_EL_PROGRAMA = 'programa' in document.documentElement.dataset
+    || (location.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(location.hostname));
+  const EN_INTERNET = location.protocol === 'https:'; // el programa está en un servidor, no en esta computadora
   const CLAVE_BORRADOR = 'mascota-al-dia.borrador';
   const CLAVE_SIN_GUARDAR = 'mascota-al-dia.sin-guardar';
   const CADA_CUANTO = 3000;
   const SALIO = ['aceptado', 'entregado', 'leido'];
 
-  // { rev, base, envio, conectada, dia, tarea, otraVez, reloj, deCero, deshecho, siguiendo }
-  // base: lo último que el programa y esta pantalla tienen igual.
+  // { rev, base, envio, programa, etag, conectada, sinDisco, dia, tarea, otraVez, reloj, deCero, olvidar, deshecho, siguiendo }
+  // base: lo último que el programa y esta pantalla tienen igual. dia: cuándo llegó.
   let red = null;
 
+  // En producción los datos son reales: sin ejemplos, sin teléfono de prueba y sin reinicio.
+  const enProduccion = () => Boolean(red) && red.programa.uso === 'produccion';
   const sinBorrador = (e) => ({ ...e, borrador: null });
-  const faltaGuardar = () => !iguales(sinBorrador(estado), red.base);
+  const faltaGuardar = () => Core.diferencias(red.base, estado) !== null;
 
   async function pedir(opciones, ruta = '/api/estado') {
-    const respuesta = await fetch(ruta, { cache: 'no-store', signal: AbortSignal.timeout(8000), ...opciones });
+    const respuesta = await fetch(ruta, { cache: 'no-store', signal: AbortSignal.timeout(15000), ...opciones });
+    if (respuesta.status === 401) { // venció la sesión: lo que falte guardar queda en la pestaña y se retoma al entrar
+      if (red) guardarEnLaPestana();
+      location.replace('/entrar.html');
+      return new Promise(() => {});
+    }
     const esJson = (respuesta.headers.get('content-type') || '').includes('json');
-    return { codigo: respuesta.status, datos: esJson ? await respuesta.json() : null };
+    return { codigo: respuesta.status, datos: esJson ? await respuesta.json() : null, etag: respuesta.headers.get('etag') };
   }
+
+  const mandar = (ruta, cuerpo) => pedir({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(cuerpo) }, ruta);
 
   function leerRespuesta({ codigo, datos }, esperado) {
     const recibido = datos && codigo === esperado ? Core.cargar(JSON.stringify(datos.estado)) : null;
     if (!recibido) throw new Error('El programa respondió algo que no se puede leer.');
-    return { rev: datos.rev, estado: sinBorrador(recibido), envio: { envios: {}, mensajes: [], problema: null, ...datos.envio } };
+    // Quedó abierta la versión anterior del programa, que sirve esta pantalla pero no la entiende.
+    if (!datos.programa) throw Object.assign(new Error('Hay que reabrir el programa.'), { reabrir: true });
+    return {
+      rev: datos.rev, estado: sinBorrador(recibido), programa: datos.programa,
+      envio: { envios: {}, mensajes: [], novedades: [], problema: null, ...datos.envio }
+    };
   }
 
   // Devuelve false si en esta dirección no está el programa (otro servidor local).
@@ -252,7 +328,10 @@
     if (respuesta.codigo === 404 || (respuesta.codigo === 200 && !respuesta.datos)) return false;
     const recibido = leerRespuesta(respuesta, 200);
     estado = recibido.estado;
-    red = { rev: recibido.rev, base: recibido.estado, envio: recibido.envio, conectada: true, dia: hoy() };
+    red = {
+      rev: recibido.rev, base: recibido.estado, envio: recibido.envio, programa: recibido.programa, etag: respuesta.etag,
+      conectada: true, sinDisco: false, dia: hoy()
+    };
     recuperarDeLaPestana();
     diaCreada = hoy();
     return true;
@@ -262,10 +341,11 @@
   function recuperarDeLaPestana() {
     try {
       const pendiente = JSON.parse(sessionStorage.getItem(CLAVE_SIN_GUARDAR));
-      const suyo = pendiente && pendiente.dia === hoy() && Core.cargar(JSON.stringify(pendiente.estado));
+      // En la demo, otro día es otra visita. En producción lo que quedó sin guardar vale siempre.
+      const suyo = pendiente && (enProduccion() || pendiente.dia === hoy()) && Core.cargar(JSON.stringify(pendiente.estado));
       if (suyo) {
         estado = suyo;
-        Object.assign(red, { rev: pendiente.rev, base: pendiente.base });
+        Object.assign(red, { rev: pendiente.rev, base: pendiente.base, dia: pendiente.dia, olvidar: pendiente.olvidar });
       }
       const conBorrador = Core.cargar(JSON.stringify({ ...estado, borrador: JSON.parse(sessionStorage.getItem(CLAVE_BORRADOR)) }));
       if (conBorrador) estado = { ...estado, borrador: conBorrador.borrador };
@@ -276,7 +356,7 @@
     const poner = (clave, valor) => (valor ? sessionStorage.setItem(clave, JSON.stringify(valor)) : sessionStorage.removeItem(clave));
     try {
       poner(CLAVE_BORRADOR, estado.borrador);
-      poner(CLAVE_SIN_GUARDAR, faltaGuardar() && { dia: red.dia, rev: red.rev, base: red.base, estado: sinBorrador(estado) });
+      poner(CLAVE_SIN_GUARDAR, faltaGuardar() && { dia: red.dia, rev: red.rev, base: red.base, estado: sinBorrador(estado), olvidar: Boolean(red.olvidar) });
     } catch (error) { /* sigue en memoria */ }
   }
 
@@ -297,36 +377,39 @@
       }
       marcarConexion(true);
     } catch (error) {
-      marcarConexion(false);
+      marcarConexion(false, Boolean(error.sinDisco));
     }
     red.reloj = setTimeout(sincronizar, CADA_CUANTO);
   }
 
   async function subir() {
     const enviado = sinBorrador(estado);
-    const { deCero, deshecho } = red;
-    const cuerpo = JSON.stringify({ rev: red.rev, estado: enviado });
+    const { deCero, deshecho, olvidar } = red;
+    const cuerpo = JSON.stringify({ rev: red.rev, cambios: Core.diferencias(red.base, enviado), ...(olvidar && { olvidar }) });
     const respuesta = await pedir({
-      method: 'PUT', headers: { 'content-type': 'application/json' }, body: cuerpo,
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: cuerpo,
       keepalive: cuerpo.length < 20000 // que salga aunque se cierre la pestaña; el navegador limita el tamaño
-    });
+    }, '/api/cambios');
     if (respuesta.codigo === 200 && respuesta.datos) {
       red.rev = respuesta.datos.rev;
       red.base = enviado;
+      red.dia = hoy();
+      red.olvidar = false;
       if (red.deshecho === deshecho) red.deshecho = null;
       if (deCero) red.deCero = false;
       guardarEnLaPestana();
     } else if (respuesta.codigo === 409) {
       resolverChoque(leerRespuesta(respuesta, 409));
-    } else if (respuesta.codigo === 400) {
+    } else if (respuesta.codigo === 400 || respuesta.codigo === 413) {
       // No lo acepta: se vuelve a lo que tiene el programa y se dice.
       const actual = leerRespuesta(await pedir(), 200);
       const base = red.base;
       red.rev = actual.rev;
       red.base = actual.estado;
-      perderCambio(actual, 'No se pudo guardar el último cambio. Probá de nuevo.', turnosNuevos(base, estado));
+      red.olvidar = false;
+      perderCambio(actual, 'No se guardó el último cambio. ' + ((respuesta.datos && respuesta.datos.error) || 'Probá de nuevo.'), turnosNuevos(base, estado));
     } else {
-      throw new Error('El programa no pudo guardar.');
+      throw Object.assign(new Error('El programa no pudo guardar.'), { sinDisco: respuesta.codigo === 500 });
     }
   }
 
@@ -338,11 +421,13 @@
     if (red.deCero) return; // reiniciar pisa todo
     const deshecho = red.deshecho;
     red.deshecho = null;
-    const suma = red.dia === hoy() ? fusionar(base, estado, actual.estado) : null;
+    // En la demo, de un día para otro cambian los ejemplos y no hay nada que sumar.
+    const suma = enProduccion() || red.dia === hoy() ? fusionar(base, estado, actual.estado) : null;
+    red.dia = hoy();
     if (!suma) return perderCambio(actual, 'Los datos se actualizaron recién. Revisá y repetí el último cambio.', turnosNuevos(base, estado));
     seguirIds(suma.mapa);
-    if (suma.pisado) return perderCambio({ estado: suma.estado, envio: actual.envio }, suma.texto, suma.turnos);
-    recibir({ estado: suma.estado, envio: actual.envio });
+    if (suma.pisado) return perderCambio({ ...actual, estado: suma.estado }, suma.texto, suma.turnos);
+    recibir({ ...actual, estado: suma.estado });
     if (deshecho) avisarSiYaSalio(deshecho);
   }
 
@@ -375,7 +460,12 @@
   }
 
   async function bajar() {
-    const respuesta = await pedir();
+    const respuesta = await pedir(red.etag ? { headers: { 'if-none-match': red.etag } } : {});
+    if (respuesta.codigo === 304) { // nada nuevo
+      if (faltaGuardar()) red.otraVez = true;
+      else red.dia = hoy();
+      return;
+    }
     const actual = leerRespuesta(respuesta, 200);
     // Si mientras tanto se cambió algo, la próxima vuelta lo guarda y resuelve el choque.
     if (faltaGuardar()) {
@@ -384,29 +474,54 @@
     }
     const mismosDatos = actual.rev === red.rev;
     red.rev = actual.rev;
+    red.dia = hoy();
+    red.etag = respuesta.etag;
     if (!mismosDatos) red.base = actual.estado;
-    recibir({ estado: mismosDatos ? estado : actual.estado, envio: actual.envio });
+    recibir({ ...actual, estado: mismosDatos ? estado : actual.estado });
   }
 
   // Pone en pantalla lo que llegó solo: sin mover la página, sin robar el foco y sin cerrar la hoja en uso.
-  function recibir({ estado: nuevo, envio }) {
+  function recibir({ estado: nuevo, envio, programa }) {
     const previo = estado;
     const envioPrevio = red.envio;
+    const igualPrograma = iguales(red.programa, programa);
     estado = { ...nuevo, borrador: estado.borrador };
     red.envio = envio;
+    red.programa = programa;
     guardarEnLaPestana();
-    if (iguales(previo, estado) && iguales(envioPrevio, envio)) return;
+    if (!Core.diferencias(previo, estado) && igualPrograma && iguales(envioPrevio, envio)) return;
 
-    const falta = ['mascotas', 'turnos', 'preventivos'].some((lista) => {
-      const ids = new Set(estado[lista].map((x) => x.id));
-      return previo[lista].some((x) => !ids.has(x.id));
-    });
-    if (falta) { // otra pestaña reinició o deshizo: la hoja abierta puede hablar de algo que ya no está
+    // Lo que otra pantalla borró, y los ids que ahora son de otra mascota.
+    const salieron = new Set();
+    for (const lista of LISTAS) {
+      const ahora = new Map(estado[lista].map((x) => [x.id, x]));
+      for (const x of previo[lista]) {
+        const y = ahora.get(x.id);
+        if (!y || (lista === 'mascotas' && y.nombre !== x.nombre && y.telefono !== x.telefono)) salieron.add(x.id);
+      }
+    }
+    let cerrada = false;
+    if (salieron.size) {
       anterior = null;
-      cerrarHoja();
       ocultarAviso();
+      // Una hoja que no dice qué usa se cierra por las dudas.
+      cerrada = $('hoja').open && (!hojaUsa || hojaUsa.some((id) => salieron.has(id)));
+      if (cerrada) cerrarHoja();
+    }
+    const soltar = mascotaElegida && salieron.has(mascotaElegida) ? previo.mascotas.find((m) => m.id === mascotaElegida) : null;
+    if (soltar) {
+      // El turno que se estaba cargando era de una mascota que ya no está: quedan los datos escritos.
+      estado = { ...estado, borrador: { ...leerFormulario(), mascotaId: null, dueno: soltar.dueno, telefono: soltar.telefono, mascota: soltar.nombre } };
+      guardarEnLaPestana();
+      dibujarFormulario();
     }
     sinMoverLaPagina(() => dibujar(true));
+    if (soltar) mostrarAviso('Desde otra pantalla borraron a ' + soltar.nombre + '. Revisá el turno antes de guardarlo.', false);
+    else if (cerrada) mostrarAviso('Lo que tenías abierto se borró desde otra pantalla.', false);
+    if (rehacer && $('hoja').open && rehacer.huella() !== rehacer.previa) {
+      rehacer.hacer(); // el mensaje a la vista tenía la hora o el número de antes
+      mostrarAviso('Esto cambió desde otra pantalla. Revisalo antes de avisar.', false);
+    }
     for (const lugar of $('hoja').querySelectorAll('[data-envio]')) {
       const [tipo, id] = lugar.dataset.envio.split(':');
       lugar.replaceChildren(...('nota' in lugar.dataset ? notaEnvio(tipo, id) : etiquetasDe(tipo, id)));
@@ -435,16 +550,20 @@
       }
       if (envio.respuesta && envio.respuesta !== previo.respuesta) textos.push(nombre + ': respondió ' + envio.respuesta);
     }
-    if (ahora.mensajes.some((m) => !antes.mensajes.some((x) => x.id === m.id))) textos.push('Llegó un mensaje de un cliente. Está arriba de la agenda');
+    const hayNuevo = (lista) => ahora[lista].some((x) => !antes[lista].some((y) => y.id === x.id));
+    if (hayNuevo('mensajes')) textos.push('Llegó un mensaje de un cliente. Está arriba de la agenda');
+    else if (hayNuevo('novedades')) textos.push('Hay algo para resolver. Está arriba de la agenda');
     if (ahora.problema !== antes.problema && otroProblema()) textos.push($('envio').textContent);
     anunciar(textos.map((texto) => texto.replace(/\.$/, '')));
   }
 
-  function marcarConexion(conectada) {
-    if (red.conectada === conectada) return;
+  // sinDisco: el programa responde, pero no pudo guardar. No es lo mismo que un corte.
+  function marcarConexion(conectada, sinDisco = false) {
+    if (red.conectada === conectada && red.sinDisco === sinDisco) return;
     red.conectada = conectada;
+    red.sinDisco = sinDisco;
     sinMoverLaPagina(() => dibujar(true));
-    anunciar([conectada ? 'Volvió el programa de envío' : $('envio').textContent]);
+    anunciar([conectada ? 'Volvió la conexión' : $('envio').textContent]);
   }
 
   /*
@@ -456,7 +575,7 @@
     const mapa = idsRepetidos(base, mioOriginal, suyo);
     const mio = renombrar(mioOriginal, mapa);
     const porId = (lista) => new Map(lista.map((x) => [x.id, x]));
-    const sueltos = ({ local, telefonoPrueba }) => ({ local, telefonoPrueba });
+    const sueltos = ({ local, telefonoPrueba, horario }) => ({ local, telefonoPrueba, ...(horario && { horario }) });
     let pisado = false;
     const sumar = (antes, propio, dato) => {
       const unido = unir(antes, propio, dato);
@@ -482,17 +601,39 @@
       }
       unido[nombre] = lista;
     }
+    const permisos = sumarPermisos(base, mio, suyo);
+    if (permisos.length || suyo.permisos) unido.permisos = permisos;
     const afuera = sacarLoQueNoEntra(unido, suyo);
     if (!seSostiene(unido)) return null;
     const nombreDe = (x) => mio.mascotas.find((m) => m.id === x.mascotaId).nombre;
-    const texto = afuera.turnos.length ? 'No se guardó el turno de ' + afuera.turnos.map(nombreDe).join(', ') + ': ese horario se ocupó recién.'
-      : afuera.ventas.length ? 'No se guardó la venta de ' + afuera.ventas.map(nombreDe).join(', ') + ': ya cargaron otra recién.'
-        : 'Los datos se actualizaron recién. Revisá y repetí el último cambio.';
+    const nombres = (lista) => [...new Set(lista.map(nombreDe))].join(', ');
+    const textos = [
+      afuera.turnos.length && 'No se guardó el turno de ' + nombres(afuera.turnos) + ': ese horario se ocupó recién.',
+      afuera.movidos.length && 'No se cambió el turno de ' + nombres(afuera.movidos) + ': ese horario se ocupó recién.',
+      afuera.ventas.length && 'No se guardó la venta de ' + nombres(afuera.ventas) + ': ya cargaron otra recién.',
+      afuera.huerfanos.length && 'No se guardó lo de ' + nombres(afuera.huerfanos) + ': borraron esa mascota desde otra pantalla.'
+    ].filter(Boolean);
+    const cuantos = afuera.turnos.length + afuera.movidos.length + afuera.ventas.length + afuera.huerfanos.length;
+    const texto = textos.join(' ') || 'Los datos se actualizaron recién. Revisá y repetí el último cambio.';
     return {
       estado: unido, mapa, texto,
-      pisado: pisado || afuera.turnos.length + afuera.ventas.length > 0,
+      pisado: pisado || cuantos > 0,
       turnos: afuera.turnos.map((turno) => ({ turno, mascota: mio.mascotas.find((m) => m.id === turno.mascotaId) }))
     };
+  }
+
+  // Si los dos cambiaron el mismo permiso, gana la baja: ante la duda no se le escribe.
+  function sumarPermisos(base, mio, suyo) {
+    const suma = new Map((suyo.permisos || []).map((p) => [p.id, p]));
+    const antes = new Map((base.permisos || []).map((p) => [p.id, p]));
+    const mios = new Map((mio.permisos || []).map((p) => [p.id, p]));
+    for (const [id, propio] of mios) {
+      if (iguales(propio, antes.get(id))) continue;
+      const otro = suma.get(id);
+      if (!otro || iguales(otro, antes.get(id)) || propio.estado === 'baja') suma.set(id, propio);
+    }
+    for (const id of antes.keys()) if (!mios.has(id) && iguales(suma.get(id), antes.get(id))) suma.delete(id);
+    return [...suma.values()];
   }
 
   const LISTAS = ['mascotas', 'turnos', 'preventivos'];
@@ -536,16 +677,31 @@
     const nuevoId = (id) => mapa['turnos ' + id] || mapa['preventivos ' + id] || id;
     if (anterior) anterior = { ...anterior, estado: renombrar(anterior.estado, mapa), nuevo: renombrar(anterior.nuevo, mapa) };
     estado = renombrar(estado, mapa);
+    if (mascotaElegida) mascotaElegida = mapa['mascotas ' + mascotaElegida] || mascotaElegida;
     if (red.siguiendo) red.siguiendo.id = nuevoId(red.siguiendo.id);
     ui.recien = nuevoId(ui.recien);
     ui.centrar = nuevoId(ui.centrar);
   }
 
   // Un horario que ocupó el otro, o una venta que el otro ya cargó: lo propio queda afuera, con su mascota si era nueva.
+  // Un turno ya dado que se quiso pasar a ese horario vuelve a donde lo tiene el otro. El resto de los cambios sigue.
   function sacarLoQueNoEntra(unido, suyo) {
     const nuevo = (nombre, x) => !suyo[nombre].some((y) => y.id === x.id);
-    const turnos = unido.turnos.filter((t) => nuevo('turnos', t) && t.estado !== 'cancelado'
-      && unido.turnos.some((x) => !nuevo('turnos', x) && x.estado !== 'cancelado' && x.fecha === t.fecha && x.hora === t.hora));
+    const quedan = new Set(unido.mascotas.map((m) => m.id));
+    const huerfanos = [...unido.turnos, ...unido.preventivos].filter((x) => !quedan.has(x.mascotaId));
+    unido.turnos = unido.turnos.filter((t) => !huerfanos.includes(t));
+    unido.preventivos = unido.preventivos.filter((p) => !huerfanos.includes(p));
+
+    const lugar = (t) => t.fecha + ' ' + t.hora;
+    const delOtro = new Map(suyo.turnos.map((t) => [t.id, t]));
+    const ocupados = new Set(suyo.turnos.filter((t) => Core.ocupaLugar(t) && unido.turnos.some((x) => x.id === t.id && Core.ocupaLugar(x) && lugar(x) === lugar(t))).map(lugar));
+    const movidos = unido.turnos.filter((t) => {
+      const dato = delOtro.get(t.id);
+      return dato && Core.ocupaLugar(t) && !(Core.ocupaLugar(dato) && lugar(dato) === lugar(t)) && ocupados.has(lugar(t));
+    });
+    unido.turnos = unido.turnos.map((t) => (movidos.includes(t) ? delOtro.get(t.id) : t));
+    const turnos = unido.turnos.filter((t) => nuevo('turnos', t) && Core.ocupaLugar(t)
+      && unido.turnos.some((x) => !nuevo('turnos', x) && Core.ocupaLugar(x) && x.fecha === t.fecha && x.hora === t.hora));
     const ventas = unido.preventivos.filter((p) => nuevo('preventivos', p) && p.vigente && p.tipo !== 'vacuna'
       && unido.preventivos.some((x) => x.id !== p.id && x.vigente && x.mascotaId === p.mascotaId && x.tipo === p.tipo));
     unido.turnos = unido.turnos.filter((t) => !turnos.includes(t));
@@ -553,7 +709,7 @@
     const sueltas = [...turnos, ...ventas].map((x) => x.mascotaId);
     const enUso = new Set([...unido.turnos, ...unido.preventivos].map((x) => x.mascotaId));
     unido.mascotas = unido.mascotas.filter((m) => !(sueltas.includes(m.id) && nuevo('mascotas', m) && !enUso.has(m.id)));
-    return { turnos, ventas };
+    return { turnos, ventas, movidos, huerfanos };
   }
 
   function unir(antes, mio, suyo) {
@@ -578,7 +734,7 @@
   // Dos turnos en el mismo horario o dos ventas vigentes iguales: los cambios no se pueden sumar.
   function seSostiene(e) {
     const claves = [
-      ...e.turnos.filter((t) => t.estado !== 'cancelado').map((t) => t.fecha + ' ' + t.hora),
+      ...e.turnos.filter(Core.ocupaLugar).map((t) => t.fecha + ' ' + t.hora),
       ...e.preventivos.filter((p) => p.vigente && p.tipo !== 'vacuna').map((p) => p.mascotaId + ' ' + p.tipo)
     ];
     return new Set(claves).size === claves.length && Boolean(Core.cargar(JSON.stringify(e)));
@@ -586,7 +742,21 @@
 
   /* ---------- Qué pasa con cada recordatorio ---------- */
 
-  const itemDe = (tipo, id) => (tipo === 'turno' ? turnoDe(id) : estado.preventivos.find((p) => p.id === id));
+  const itemDe = (tipo, id) => (tipo === 'turno' ? turnoDe(id) : Core.buscar(estado.preventivos, id));
+
+  // Se calcula una vez por cambio y por minuto: cada fila lo consulta.
+  let programados = { de: [], lugares: new Map() };
+  function lugarEnLaCola(tipo, id) {
+    const de = [estado.mascotas, estado.turnos, estado.preventivos, estado.permisos, hoy() + horaActual()];
+    if (de.some((x, i) => x !== programados.de[i])) {
+      programados = { de, lugares: new Map(Core.programados(estado, new Date()).map((x) => [x.tipo + ':' + x.id, x])) };
+    }
+    return programados.lugares.get(tipo + ':' + id);
+  }
+
+  const pidioBaja = (mascota) => Core.telefonoDestino(estado, mascota.id).motivo === 'baja';
+  // En producción, el programa solo le escribe a quien dijo que sí.
+  const faltaPermiso = (telefono) => enProduccion() && Core.normalizarTelefono(telefono).ok && !Core.permisoDe(estado, telefono);
   const faltaLocal = () => estado.local === Core.LOCAL_INICIAL;
   const simula = () => red.envio.modo !== 'meta';
   // Que falte el nombre se mira acá: lo que dice el programa puede ser de antes de guardarlo.
@@ -622,8 +792,11 @@
     }
     if (nombre === 'enviando') return { clase: 'saliendo', icono: 'enviado', texto: aMano ? 'Simulando el envío' : 'Enviando', solo: true, enviando: true, aMano };
 
-    const lugar = Core.programados(estado, new Date()).find((x) => x.tipo === tipo && x.id === item.id);
+    const lugar = lugarEnLaCola(tipo, item.id);
     if (!lugar) return null;
+    if (faltaPermiso(mascotaDe(item.mascotaId).telefono)) {
+      return { clase: 'proxima', icono: 'pregunta', texto: 'Falta preguntarle si acepta avisos', aMano: true, enEspera: true };
+    }
     if (mascotaDe(item.mascotaId).ejemplo) return { clase: 'cancelado', icono: 'silencio', texto: 'Ejemplo: no se le manda solo', aMano: true, ejemplo: true };
     if (tipo === 'preventivo' && Core.diasEntre(item.vence, hoy()) > 7) {
       return { clase: 'cancelado', icono: 'silencio', texto: 'Pasó más de una semana: no se manda solo', aMano: true };
@@ -685,6 +858,7 @@
   const etiquetasDe = (tipo, id) => {
     const item = itemDe(tipo, id);
     if (!item) return [];
+    if (item.tipo === 'vacuna') return etiquetasVacuna(item);
     return tipo === 'turno' ? etiquetasTurno(item)
       : etiquetasAntiparasitario(Core.antiparasitarios(estado, new Date()).find((p) => p.id === id) || item);
   };
@@ -701,7 +875,8 @@
 
   // Recién guardado: ¿lo puede mandar el programa? Si no, se ofrece WhatsApp como siempre.
   function puedeSalirSolo(mascota) {
-    return Boolean(red) && red.conectada && !mascota.ejemplo && !mascota.telefonoMal && !problemaGeneral();
+    return Boolean(red) && red.conectada && !mascota.ejemplo && !mascota.telefonoMal && !problemaGeneral()
+      && (!enProduccion() || Core.permisoDe(estado, mascota.telefono) === 'acepta');
   }
 
   function seguirConAviso(aviso, texto) {
@@ -718,10 +893,10 @@
     red.siguiendo = aviso;
     ui.centrar = null;
     abridor = null;
-    ui.recien = aviso.id;
+    if (ui.recien !== aviso.id) marcarRecien(aviso.id);
     cerrarHoja();
     mostrarFila(aviso.id, true);
-    const siTarda = setTimeout(() => mostrarAviso(texto, true), 900);
+    const siTarda = setTimeout(() => mostrarAviso(texto + sinRespaldo(), true), 900);
     await sincronizar();
     clearTimeout(siTarda);
     // Se perdió (ya se dijo por qué), se deshizo o ya se está con otra cosa.
@@ -729,6 +904,7 @@
     red.siguiendo = null;
     const item = itemDe(aviso.tipo, aviso.id);
     if (!item) return;
+    if (!red.conectada) return mostrarAviso(texto + sinRespaldo(), Boolean(anterior));
     const envio = envioDe(aviso.tipo, item);
     if (envio && (envio.solo || envio.salio)) {
       mostrarAviso(texto + (envio.solo ? ' El recordatorio ' + enMinuscula(envio.texto) + '.' : ''), Boolean(anterior));
@@ -788,10 +964,16 @@
     document.body.classList.add('con-programa');
     const lugar = $('envio');
     const problema = otroProblema();
-    const [clase, texto] = !red.conectada ? ['mal', 'Se cortó el programa de envío. ' + (faltaGuardar() ? 'Tus cambios se guardan cuando vuelva.' : 'Fijate que su ventana siga abierta.')]
+    const copia = red.programa.copia && red.programa.copia.problema;
+    const pendiente = faltaGuardar();
+    const corte = red.sinDisco ? 'El programa no pudo guardar. No cierres esta pestaña y avisale a quien lo instaló.'
+      : (EN_INTERNET ? 'Sin conexión. ' : 'Se cortó el programa de envío. ')
+        + (pendiente ? 'Tus cambios se guardan cuando vuelva.' : EN_INTERNET ? 'Revisá internet.' : 'Fijate que su ventana siga abierta.');
+    const [clase, texto] = !red.conectada ? ['mal', corte]
       : problema ? ['mal', (simula() ? 'Simulación. ' : '') + (deInstalacion(problema) ? 'El envío automático está frenado: ' + enMinuscula(primeraOracion(problema)) + '. ' + AVISALE : problema)]
         : faltaLocal() ? ['falta', simula() ? 'Simulación: no sale ningún mensaje. Falta el nombre de la veterinaria' : 'Falta el nombre de la veterinaria: sin eso no se manda nada solo']
-          : simula() ? ['simula', 'Simulación: no sale ningún mensaje'] : ['bien', 'Envío automático activado'];
+          : copia ? ['mal', copia]
+            : simula() ? ['simula', 'Simulación: no sale ningún mensaje'] : ['bien', 'Envío automático activado'];
     if (lugar.dataset.texto === texto) return;
     if (lugar.contains(document.activeElement)) enfocarTitulo();
     lugar.dataset.texto = texto;
@@ -800,7 +982,67 @@
     lugar.replaceChildren(clase === 'falta'
       ? h('button', { type: 'button', 'data-foco': 'envio', onclick: () => abrirHoja(pasoAjustes) }, texto)
       : h('p', {}, texto));
-    $('pie').textContent = 'Los datos quedan en esta notebook.' + (simula() ? '' : ' Los recordatorios salen por WhatsApp.');
+    $('pie').textContent = (EN_INTERNET ? '' : 'Los datos quedan en esta notebook.') + (simula() ? '' : ' Los recordatorios salen por WhatsApp.');
+  }
+
+  /* ---------- Para resolver ---------- */
+
+  // Lo que pasó solo y necesita a una persona: respuestas, bajas y recordatorios que no llegaron.
+  function novedadesALaVista() {
+    if (!red) return [];
+    return red.envio.novedades.map((novedad) => ({ novedad, ...textoNovedad(novedad) })).filter((x) => x.texto);
+  }
+
+  function textoNovedad({ tipo, item, de }) {
+    const [clase, id] = item ? item.split(':') : [];
+    const cosa = item && itemDe(clase, id);
+    if (item && !cosa) return {};
+    const mascota = cosa && mascotaDe(cosa.mascotaId);
+    const quien = mascota ? mascota.nombre + ' · ' + mascota.dueno : /^\d+$/.test(de) ? numeroLegible(de) : 'Un cliente';
+    const esTurno = clase === 'turno';
+    const cual = !cosa ? '' : esTurno ? 'el turno ' + (cosa.fecha === hoy() || cosa.fecha === manana() ? 'de ' : 'del ') + diaHablado(cosa.fecha) + ' a las ' + cosa.hora
+      : 'el aviso de ' + nombreProducto(cosa);
+    const vigente = esTurno && !yaPaso(cosa.fecha, cosa.hora);
+    const accion = (texto, hacer) => ({ texto, hacer });
+    const avisar = () => accion('Avisar', () => abrirHoja(pasoAvisar, { tipo: clase, id }));
+    const verTurno = () => accion('Ver turno', () => { ui.fecha = cosa.fecha; dibujar(); mostrarFila(id, true); });
+    if (tipo === 'baja') return { quien, texto: 'Pidió no recibir más avisos. Ya no se le manda nada.' };
+    if (tipo === 'cancelo') {
+      const libre = vigente && Core.horariosLibres(estado, cosa.fecha, new Date()).includes(cosa.hora);
+      return { quien, texto: 'Canceló ' + cual + '.', accion: libre && accion('Ofrecer horario', () => abrirHoja(pasoHueco, cosa.fecha, cosa.hora)) };
+    }
+    if (tipo === 'cambiar') {
+      return { quien, texto: 'Quiere cambiar ' + cual + '.', accion: vigente && cosa.estado !== 'cancelado' && accion('Reprogramar', () => abrirHoja(pasoReprogramar, id, null)) };
+    }
+    if (tipo === 'pregunta') return { quien, texto: 'Escribió por ' + cual + '.', accion: verTurno() };
+    if (tipo === 'respondio') {
+      const envio = red.envio.envios[item];
+      return {
+        quien, texto: 'Respondió ' + (envio && envio.respuesta ? '“' + envio.respuesta + '” ' : '') + 'por ' + cual + '.',
+        accion: mascota.activa && accion('Dar turno', () => darTurno({ mascotaId: mascota.id, motivo: motivoPara(cosa) }))
+      };
+    }
+    if (tipo === 'perdido') return { quien, texto: 'No salió el recordatorio: el programa estaba cerrado o frenado. Era por ' + cual + '.', accion: verTurno() };
+    const sigue = !esTurno || vigente;
+    if (tipo === 'no_salio') return { quien, texto: 'No le llegó el recordatorio. Es por ' + cual + '.', accion: sigue && avisar() };
+    if (tipo === 'dudoso') return { quien, texto: 'No sabemos si le llegó el recordatorio. Es por ' + cual + '.', accion: sigue && avisar() };
+    return {};
+  }
+
+  function paraResolver() {
+    const lista = novedadesALaVista();
+    if (!lista.length) return null;
+    return h('section', { class: 'mensajes', 'aria-labelledby': 'resolver-titulo' },
+      h('h2', { id: 'resolver-titulo' }, 'Para resolver'),
+      h('ul', {}, lista.map(({ novedad, quien, texto, accion }) => h('li', {},
+        h('div', {},
+          h('p', { class: 'mensaje-de' }, h('strong', {}, quien), ' · ' + cuandoFue(novedad.cuando)),
+          h('p', { class: 'mensaje-texto' }, texto)),
+        h('div', { class: 'mensaje-acciones' },
+          accion && h('button', { type: 'button', class: 'boton boton-suave', 'data-foco': 'resolver-' + novedad.id, onclick: accion.hacer },
+            accion.texto, h('span', { class: 'solo-lector' }, ', ' + quien)),
+          h('button', { type: 'button', class: 'boton boton-texto', 'data-foco': 'visto-' + novedad.id, onclick: (evento) => marcarVisto(novedad.id, evento.currentTarget) },
+            'Listo', h('span', { class: 'solo-lector' }, ', ' + quien)))))));
   }
 
   /* ---------- Mensajes que no se pudieron vincular ---------- */
@@ -824,8 +1066,8 @@
   async function marcarVisto(id, boton) {
     boton.disabled = true;
     try {
-      const { codigo } = await pedir({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) }, '/api/mensajes/visto');
-      if (codigo !== 200 && codigo !== 204) throw new Error('No se pudo marcar.');
+      const { codigo } = await mandar('/api/visto', { id });
+      if (codigo !== 200) throw new Error('No se pudo marcar.');
     } catch (error) {
       boton.disabled = false;
       mostrarAviso('No se pudo marcar como visto. Probá de nuevo.', false);
@@ -893,8 +1135,13 @@
     return VISTAS.includes(vista) ? vista : 'agenda';
   }
 
-  function irA(vista) {
+  function cambiarVista(vista) {
+    document.body.dataset.sentido = VISTAS.indexOf(vista) < VISTAS.indexOf(ui.vista) ? 'atras' : 'adelante';
     ui.vista = vista;
+  }
+
+  function irA(vista) {
+    cambiarVista(vista);
     ui.centrar = null;
     abridor = null; // el foco va a la vista nueva
     if (vistaDelHash() !== vista || !location.hash) location.hash = vista;
@@ -906,7 +1153,7 @@
     const vista = vistaDelHash();
     if (vista === ui.vista) return;
     cerrarHoja();
-    ui.vista = vista;
+    cambiarVista(vista);
     ui.centrar = null;
     abridor = null;
     dibujar();
@@ -924,7 +1171,9 @@
     else enfocarTitulo();
   }
 
-  const filasVisibles = () => [...document.querySelectorAll('[data-fila]')].filter((el) => el.getClientRects().length);
+  // La hoja sigue a la vista mientras se cierra, pero lo que tiene adentro ya no cuenta.
+  const seUsa = (el) => el.getClientRects().length > 0 && !el.closest('dialog:not([open])');
+  const filasVisibles = () => [...document.querySelectorAll('[data-fila]')].filter(seUsa);
 
   // Lleva la fila de un turno o preventivo al centro y deja el foco en su primer botón.
   // Con "entera", el foco va a la fila: lo que importa es su estado.
@@ -938,8 +1187,11 @@
   }
 
   function verDia(fecha) {
+    const clase = fecha < ui.fecha ? 'entra-atras' : 'entra-adelante';
+    const otroDia = fecha !== ui.fecha;
     ui.fecha = fecha;
     dibujar();
+    if (otroDia) for (const id of ['agenda-lista', 'agenda-libres']) animar($(id), clase);
   }
 
   /* ---------- Dibujo general ---------- */
@@ -967,7 +1219,7 @@
   }
 
   function enfocarClave(clave) {
-    const destino = [...document.querySelectorAll('[data-foco]')].find((el) => el.dataset.foco === clave && el.getClientRects().length);
+    const destino = [...document.querySelectorAll('[data-foco]')].find((el) => el.dataset.foco === clave && seUsa(el));
     if (destino) destino.focus({ preventScroll: true });
     return Boolean(destino);
   }
@@ -981,10 +1233,13 @@
       else enlace.removeAttribute('aria-current');
     }
     conservarFoco(() => {
-      dibujarAgenda();
+      if (['agenda', 'nuevo'].includes(ui.vista)) dibujarAgenda(); // en pantallas anchas se ven juntas
+      if (ui.vista === 'clientes') dibujarClientes();
       dibujarVacunas();
       dibujarAntiparasitarios();
     });
+    const porResolver = red ? novedadesALaVista().length + red.envio.mensajes.length : 0;
+    dibujarGlobo('agenda', porResolver, 'para resolver');
     dibujarIndicador();
     if (enVivo) actualizarHorasFormulario();
     else dibujarFormulario();
@@ -1000,6 +1255,7 @@
     $('titulo-agenda').textContent = mayuscula(Core.fechaLarga(fecha));
     $('dia-hoy').setAttribute('aria-pressed', String(fecha === hoy()));
     $('dia-manana').setAttribute('aria-pressed', String(fecha === manana()));
+    $('dia-hoy').parentElement.dataset.dia = fecha === hoy() ? 'hoy' : fecha === manana() ? 'manana' : '';
 
     dibujarResumen(vigentes, fecha);
     dibujarPendientes();
@@ -1009,8 +1265,8 @@
     } else {
       $('agenda-lista').replaceChildren(
         h('div', { class: 'vacio' },
-          h('p', { class: 'vacio-titulo' }, 'No hay turnos este día'),
-          fecha >= hoy() && h('p', {}, 'Elegí un horario libre y cargá el primero.')));
+          h('p', { class: 'vacio-titulo' }, seAtiende(fecha) ? 'No hay turnos este día' : 'Este día no se atiende'),
+          fecha >= hoy() && h('p', {}, seAtiende(fecha) ? 'Elegí un horario libre y cargá el primero.' : 'Los días y horarios se cambian en Ajustes.')));
     }
     dibujarLibres(fecha);
   }
@@ -1019,9 +1275,11 @@
   function sinAvisarAMano(fecha) {
     return Core.sinAvisar(estado, fecha).filter((turno) => {
       const envio = envioDe('turno', turno);
-      return !envio || envio.aMano;
+      return (!envio || envio.aMano) && !pidioBaja(mascotaDe(turno.mascotaId));
     });
   }
+
+  const seAtiende = (fecha) => Core.horariosDe(estado, fecha).length > 0;
 
   function dibujarResumen(vigentes, fecha) {
     const confirmados = vigentes.filter((t) => t.estado === 'confirmado').length;
@@ -1036,9 +1294,9 @@
   function dibujarPendientes() {
     const turnosManana = Core.turnosDelDia(estado, manana()).filter((t) => t.estado !== 'cancelado');
     const faltan = sinAvisarAMano(manana()).length;
-    const salenSolos = Core.sinAvisar(estado, manana()).length - faltan;
+    const salenSolos = Core.sinAvisar(estado, manana()).filter((t) => !pidioBaja(mascotaDe(t.mascotaId))).length - faltan;
     const lugar = $('agenda-pendientes');
-    const partes = [mensajesSueltos()].filter(Boolean);
+    const partes = [paraResolver(), mensajesSueltos()].filter(Boolean);
 
     if (otraVisita) {
       partes.push(h('div', { class: 'nota-dia' },
@@ -1049,7 +1307,7 @@
 
     if (faltan && ui.fecha !== manana()) {
       partes.push(h('button', { type: 'button', class: 'pendientes', 'data-foco': 'pendientes', onclick: () => { verDia(manana()); enfocarTitulo(); } },
-        h('span', { class: 'pendientes-numero' }, faltan),
+        animarCambio(h('span', { class: 'pendientes-numero' }, faltan), 'pendientes', faltan),
         h('span', { class: 'pendientes-texto' }, faltan === 1 ? 'turno de mañana sin avisar' : 'turnos de mañana sin avisar'),
         h('span', { class: 'pendientes-ir' }, 'Avisar ahora', icono('siguiente'))));
     } else if (!faltan && turnosManana.length) {
@@ -1078,21 +1336,25 @@
     const cancelado = turno.estado === 'cancelado';
     const clases = ['turno', cancelado && 'turno-cancelado', turno.id === ui.recien && 'turno-recien'].filter(Boolean).join(' ');
 
-    return h('li', { class: clases, 'data-fila': turno.id, tabindex: '-1' },
+    const estados = h('div', { class: 'turno-estado' },
+      etiquetasTurno(turno),
+      mascota.telefonoMal && mascota.activa && etiqueta('telefono', 'Teléfono para corregir', 'urgente'),
+      (!mascota.activa || pidioBaja(mascota)) && etiqueta('silencio', 'No recibe avisos', 'cancelado'));
+
+    return conEntrada(h('li', { class: clases, 'data-fila': turno.id, tabindex: '-1' },
       h('p', { class: 'turno-hora' }, turno.hora),
       h('div', { class: 'turno-datos' },
         nombreMascota(mascota, turno.id),
-        h('p', { class: 'turno-detalle' }, turno.motivo + ' · ' + mascota.dueno),
-        h('div', { class: 'turno-estado' },
-          etiquetasTurno(turno),
-          mascota.telefonoMal && mascota.activa && etiqueta('telefono', 'Teléfono para corregir', 'urgente'),
-          !mascota.activa && etiqueta('silencio', 'No recibe avisos', 'cancelado')),
+        h('p', { class: 'turno-detalle' }, turno.motivo + (turno.sobreturno ? ' · Sobreturno' : '') + ' · ' + mascota.dueno),
+        animarCambio(estados, turno.id, estados.textContent),
         respuestaDe('turno', turno),
         turno.notas.map((nota) => h('p', { class: 'turno-nota' }, nota.texto))),
-      h('div', { class: 'turno-acciones' }, accionesTurno(turno, mascota)));
+      h('div', { class: 'turno-acciones' }, accionesTurno(turno, mascota))), turno.id);
   }
 
   function etiquetasTurno(turno) {
+    if (turno.asistio === true) return [etiqueta('tilde', 'Vino', 'confirmado')];
+    if (turno.asistio === false) return [etiqueta('cerrar', 'Faltó', 'urgente')];
     const envio = envioDe('turno', turno);
     if (!envio || turno.estado === 'cancelado') return [etiquetaEstado(turno.estado)];
     // Lo que hizo el programa dice más que "Sin avisar" o "Avisado".
@@ -1110,14 +1372,27 @@
 
   function accionesTurno(turno, mascota) {
     const paso = yaPaso(turno.fecha, turno.hora);
-    if (!mascota.activa || turno.fecha < hoy()) return [];
+    if (!mascota.activa) return [];
 
     if (turno.estado === 'cancelado') {
       const libre = Core.horariosLibres(estado, turno.fecha, new Date()).includes(turno.hora);
-      return libre
-        ? [botonFila('Ofrecer horario', 'boton-suave', 'ofrecer-' + turno.id, mascota, () => abrirHoja(pasoHueco, turno.fecha, turno.hora))]
-        : [];
+      return [
+        libre && botonFila('Ofrecer horario', 'boton-suave', 'ofrecer-' + turno.id, mascota, () => abrirHoja(pasoHueco, turno.fecha, turno.hora)),
+        Core.recuperarTurno(estado, turno.id, new Date()).ok
+          && botonFila('Recuperar turno', 'boton-texto', 'recuperar-' + turno.id, mascota, () => recuperar(turno.id))
+      ];
     }
+    if ('asistio' in turno) {
+      return [
+        turno.asistio && turno.motivo === 'Vacunación' && !vacunaDe(turno)
+          && botonFila('Registrar vacuna', 'boton-principal', 'vacunar-' + turno.id, mascota, () => abrirHoja(pasoVacuna, { mascotaId: mascota.id, fecha: turno.fecha })),
+        botonFila('Corregir', 'boton-texto', 'asistio-' + turno.id, mascota, () => anotarAsistencia(turno.id, null))
+      ];
+    }
+    const asistencia = [h('div', { class: 'asistencia' },
+      botonFila('Vino', 'boton-suave', 'vino-' + turno.id, mascota, () => anotarAsistencia(turno.id, true)),
+      botonFila('Faltó', 'boton-suave', 'falto-' + turno.id, mascota, () => anotarAsistencia(turno.id, false)))];
+    if (turno.fecha < hoy()) return asistencia;
 
     const responder = (clase, texto) =>
       botonFila(texto, clase, 'responder-' + turno.id, mascota, () => abrirHoja(pasoRespuesta, turno.id));
@@ -1126,10 +1401,12 @@
 
     if (paso) {
       return [
-        turno.estado === 'confirmado' ? responder('boton-texto', 'Cambiar respuesta') : responder('boton-suave', 'Registrar respuesta'),
+        ...asistencia,
+        responder('boton-texto', turno.estado === 'confirmado' ? 'Cambiar respuesta' : 'Registrar respuesta'),
         mascota.telefonoMal && avisar('boton-suave', 'Corregir teléfono')
       ];
     }
+    if (pidioBaja(mascota)) return [responder('boton-suave', turno.estado === 'confirmado' ? 'Cambiar respuesta' : 'Registrar respuesta')];
     if (mascota.telefonoMal) return [avisar('boton-suave', 'Corregir teléfono'), responder('boton-suave', 'Registrar respuesta')];
     if (turno.estado === 'confirmado') return [responder('boton-suave', 'Cambiar respuesta')];
     const envio = envioDe('turno', turno);
@@ -1137,6 +1414,21 @@
     if (envio && envio.solo) return [responder('boton-suave', 'Registrar respuesta'), !envio.enviando && avisar('boton-texto', 'Avisar por WhatsApp')];
     return [avisar('boton-principal', 'Enviar recordatorio'), responder('boton-suave', 'Registrar respuesta')];
   }
+
+  // Un cambio de un solo toque: lo aplica Core y se puede deshacer.
+  function aplicar(resultado, texto) {
+    if (!resultado.ok) {
+      mostrarAviso(primerError(resultado.errores), false);
+      return false;
+    }
+    cambiar(resultado.estado, texto);
+    return true;
+  }
+
+  const anotarAsistencia = (id, valor) => aplicar(Core.marcarAsistencia(estado, id, valor, new Date()),
+    valor === null ? 'Sacamos la marca.' : valor ? 'Anotado: vino.' : 'Anotado: faltó.');
+  const recuperar = (id) => aplicar(Core.recuperarTurno(estado, id, new Date()), 'Turno recuperado.');
+  const vacunaDe = (turno) => estado.preventivos.some((p) => p.mascotaId === turno.mascotaId && p.tipo === 'vacuna' && p.venta === turno.fecha);
 
   // El nombre abre el perfil. En la hoja, "volver" trae de nuevo la lista de donde salió.
   function nombreMascota(mascota, lugar, volver) {
@@ -1165,6 +1457,7 @@
 
   // Tocar un horario libre lo pasa al formulario sin pisar lo que ya se escribió.
   function usarHorario(fecha, hora) {
+    ui.sobreturno = false;
     estado = { ...estado, borrador: { ...leerFormulario(), fecha, hora } };
     guardar();
     irA('nuevo');
@@ -1175,8 +1468,14 @@
 
   function dibujarGlobo(vista, cantidad, texto) {
     const globo = $('globo-' + vista);
+    const cambio = !globo.hidden && cantidad && globo.firstChild && globo.firstChild.textContent !== String(cantidad);
     globo.hidden = !cantidad;
     globo.replaceChildren(String(cantidad), h('span', { class: 'solo-lector' }, ' ' + texto));
+    if (cambio) { // vuelve a brotar con el número nuevo
+      globo.style.animation = 'none';
+      void globo.offsetWidth;
+      globo.style.animation = '';
+    }
   }
 
   function dibujarVacunas() {
@@ -1185,6 +1484,7 @@
     const vencidas = grupo('vencida');
     const proximas = grupo('proxima');
     dibujarGlobo('vacunas', vencidas.length, vencidas.length === 1 ? 'vencida' : 'vencidas');
+    if (ui.vista !== 'vacunas') return;
 
     if (!lista.length) {
       $('lista-vacunas').replaceChildren(vacio('Está todo al día', 'No hay nada vencido ni por vencer este mes.'));
@@ -1206,24 +1506,45 @@
 
   function seccion(titulo, lista, fila, nota) {
     if (!lista.length) return null;
+    // La fila que se acaba de guardar siempre se ve, aunque esté más abajo.
+    const buscada = lista.findIndex((x) => x.id === ui.recien || x.id === ui.centrar);
+    const limite = Math.max(ui.limites[titulo] || DE_A, buscada + 1);
     return h('section', {},
       h('h2', { class: 'subtitulo' }, titulo),
       nota && h('p', { class: 'subtitulo-nota' }, nota),
-      h('ul', {}, lista.map(fila)));
+      h('ul', {}, lista.slice(0, limite).map(fila)),
+      verMas(titulo, lista.length, limite));
+  }
+
+  function verMas(clave, cuantos, limite) {
+    return cuantos > limite && h('button', {
+      type: 'button', class: 'boton boton-suave boton-ancho', 'data-foco': 'mas-' + clave,
+      onclick: () => { ui.limites[clave] = limite + DE_A; dibujar(true); }
+    }, 'Ver más (' + (cuantos - limite) + ')');
   }
 
   function filaPreventivo(preventivo) {
     const mascota = mascotaDe(preventivo.mascotaId);
-    const vencida = preventivo.situacion === 'vencida';
-    return h('li', { class: 'preventivo', 'data-fila': preventivo.id, tabindex: '-1' },
+    return conEntrada(h('li', { class: 'preventivo' + (preventivo.id === ui.recien ? ' turno-recien' : ''), 'data-fila': preventivo.id, tabindex: '-1' },
       h('div', { class: 'preventivo-datos' },
         nombreMascota(mascota, preventivo.id),
         h('p', { class: 'turno-detalle' }, preventivo.producto + ' · ' + mascota.dueno),
         h('div', { class: 'turno-estado' },
-          etiqueta(vencida ? 'alerta' : 'reloj', textoVencimiento(preventivo.dias), vencida ? 'urgente' : 'proxima'),
+          etiquetasVacuna(preventivo),
           mascota.telefonoMal && etiqueta('telefono', 'Teléfono para corregir', 'urgente'),
-          preventivo.avisos > 0 && etiqueta('enviado', preventivo.avisos === 1 ? 'Avisado' : 'Avisado ' + preventivo.avisos + ' veces', 'avisado'))),
-      h('div', { class: 'turno-acciones' }, accionesPreventivo(preventivo, mascota)));
+          pidioBaja(mascota) && etiqueta('silencio', 'No recibe avisos', 'cancelado')),
+        respuestaDe('preventivo', preventivo)),
+      h('div', { class: 'turno-acciones' }, accionesPreventivo(preventivo, mascota))), preventivo.id);
+  }
+
+  function etiquetasVacuna(vacuna) {
+    const dias = Core.diasEntre(hoy(), vacuna.vence);
+    const envio = vacuna.vigente && envioDe('preventivo', vacuna);
+    return [
+      etiqueta(dias < 0 ? 'alerta' : 'reloj', textoVencimiento(dias), dias < 0 ? 'urgente' : 'proxima'),
+      vacuna.avisos > 0 && !(envio && envio.salio) && etiqueta('enviado', vacuna.avisos === 1 ? 'Avisado' : 'Avisado ' + vacuna.avisos + ' veces', 'avisado'),
+      etiquetaEnvio(envio)
+    ].filter(Boolean);
   }
 
   function textoVencimiento(dias) {
@@ -1239,11 +1560,16 @@
         ? [botonFila('Ver turno', 'boton-suave', 'ver-' + preventivo.id, mascota, () => { ui.fecha = turno.fecha; irA('agenda'); mostrarFila(turno.id); })]
         : [];
     }
+    const envio = envioDe('preventivo', preventivo) || {};
+    const avisado = preventivo.avisos > 0 || envio.salio;
     return [
-      botonFila(preventivo.avisos ? 'Volver a avisar' : 'Avisar', preventivo.avisos ? 'boton-suave' : 'boton-principal', 'avisar-' + preventivo.id, mascota,
+      !envio.enviando && !pidioBaja(mascota) && botonFila(envio.solo ? 'Avisar por WhatsApp' : avisado ? 'Volver a avisar' : 'Avisar',
+        envio.solo ? 'boton-texto' : avisado ? 'boton-suave' : 'boton-principal', 'avisar-' + preventivo.id, mascota,
         () => abrirHoja(pasoAvisar, { tipo: 'preventivo', id: preventivo.id })),
       botonFila('Dar turno', 'boton-suave', 'turno-' + preventivo.id, mascota,
-        () => darTurno({ mascotaId: mascota.id, motivo: motivoPara(preventivo) }))
+        () => darTurno({ mascotaId: mascota.id, motivo: motivoPara(preventivo) })),
+      botonFila('Ya se la puso', 'boton-suave', 'puesta-' + preventivo.id, mascota,
+        () => abrirHoja(pasoVacuna, { mascotaId: mascota.id, producto: preventivo.producto }))
     ];
   }
 
@@ -1264,11 +1590,13 @@
     const lista = Core.antiparasitarios(estado, new Date());
     const grupo = (situacion) => lista.filter((p) => p.situacion === situacion);
     const envio = (p) => envioDe('preventivo', p) || {};
-    const avisar = grupo('avisar').filter((p) => envio(p).aMano || !(envio(p).solo || envio(p).salio));
+    const avisar = grupo('avisar').filter((p) => (envio(p).aMano || !(envio(p).solo || envio(p).salio)) && !pidioBaja(mascotaDe(p.mascotaId)));
+    const sinAvisos = grupo('avisar').filter((p) => pidioBaja(mascotaDe(p.mascotaId)));
     const salenSolos = grupo('avisar').filter((p) => envio(p).solo && !envio(p).aMano);
     const avisados = [...grupo('avisado'), ...grupo('avisar').filter((p) => envio(p).salio)];
     const programados = grupo('programado');
     dibujarGlobo('pipetas', avisar.length, 'para avisar');
+    if (ui.vista !== 'pipetas') return;
 
     $('pipetas-resumen').replaceChildren(
       h('span', { class: avisar.length ? 'urgente' : '' }, avisar.length + ' para avisar'),
@@ -1285,7 +1613,8 @@
       seccion('Para avisar', avisar, filaAntiparasitario),
       seccion('Avisados', avisados, filaAntiparasitario),
       seccion('Programados', programados, filaAntiparasitario,
-        (automatico() && !simula() && programados.some((p) => !mascotaDe(p.mascotaId).ejemplo) ? 'El recordatorio sale solo ' : 'Pasan a Para avisar ') + Core.DIAS_ANTES + ' días antes de que se cumpla el plazo.')
+        (automatico() && !simula() && programados.some((p) => !mascotaDe(p.mascotaId).ejemplo) ? 'El recordatorio sale solo ' : 'Pasan a Para avisar ') + Core.DIAS_ANTES + ' días antes de que se cumpla el plazo.'),
+      seccion('No reciben avisos', sinAvisos, filaAntiparasitario)
     ].filter(Boolean));
   }
 
@@ -1325,7 +1654,7 @@
     const envio = envioDe('preventivo', preventivo) || {};
     const avisado = preventivo.situacion === 'avisado' || envio.salio;
     const claseAvisar = envio.solo ? 'boton-texto' : avisado ? 'boton-suave' : 'boton-principal';
-    return h('li', { class: clases, 'data-fila': preventivo.id, tabindex: '-1' },
+    return conEntrada(h('li', { class: clases, 'data-fila': preventivo.id, tabindex: '-1' },
       h('div', {},
         nombreMascota(mascota, preventivo.id),
         h('p', { class: 'turno-detalle' }, nombreProducto(preventivo) + ' · ' + mascota.dueno),
@@ -1335,11 +1664,11 @@
           mascota.telefonoMal && etiqueta('telefono', 'Teléfono para corregir', 'urgente')),
         respuestaDe('preventivo', preventivo)),
       h('div', { class: 'turno-acciones' }, preventivo.situacion !== 'programado' && [
-        !envio.enviando && botonFila(envio.solo ? 'Avisar por WhatsApp' : avisado ? 'Volver a avisar' : 'Avisar', claseAvisar, 'avisar-' + preventivo.id, mascota,
+        !envio.enviando && !pidioBaja(mascota) && botonFila(envio.solo ? 'Avisar por WhatsApp' : avisado ? 'Volver a avisar' : 'Avisar', claseAvisar, 'avisar-' + preventivo.id, mascota,
           () => abrirHoja(pasoAvisar, { tipo: 'preventivo', id: preventivo.id })),
         botonFila('Registrar venta', 'boton-suave', 'venta-' + preventivo.id, mascota,
           () => abrirHoja(pasoVenta, repetirVenta({ mascotaId: mascota.id }, preventivo)))
-      ]));
+      ])), preventivo.id);
   }
 
   /* ---------- Nuevo turno ---------- */
@@ -1355,6 +1684,7 @@
 
   function dibujarFormulario() {
     const borrador = estado.borrador || {};
+    if (!estado.borrador) ui.sobreturno = false;
     const mascota = borrador.mascotaId ? mascotaDe(borrador.mascotaId) : null;
     mascotaElegida = mascota && mascota.activa ? mascota.id : null;
 
@@ -1383,6 +1713,8 @@
     dibujarHorasFormulario(borrador.hora);
     $('limpiar-turno').hidden = !estado.borrador;
     limpiarErrores();
+    if (!estado.borrador) permisoTurno.elegir('');
+    revisarPermisoTurno();
   }
 
   function dibujarHorasFormulario(elegida) {
@@ -1390,14 +1722,49 @@
     $('t-fecha-larga').textContent = fecha ? mayuscula(Core.fechaLarga(fecha)) : '';
     $('t-hoy').setAttribute('aria-pressed', String(fecha === hoy()));
     $('t-manana').setAttribute('aria-pressed', String(fecha === manana()));
+    $('opciones-hora').hidden = ui.sobreturno;
+    $('t-hora').hidden = !ui.sobreturno;
+    $('titulo-horas').textContent = ui.sobreturno ? 'Hora del sobreturno o la urgencia' : 'Horarios libres';
+    $('t-sobreturno').textContent = ui.sobreturno ? 'Elegir un horario libre' : 'Sobreturno o urgencia';
+    if (ui.sobreturno && $('t-hora').value !== (elegida || '')) $('t-hora').value = elegida || '';
     dibujarHoras($('opciones-hora'), 'hora', fecha, elegida);
+  }
+
+  function alternarSobreturno() {
+    ui.sobreturno = !ui.sobreturno;
+    // Una urgencia suele ser para ahora.
+    dibujarHorasFormulario(ui.sobreturno && $('t-fecha').value === hoy() ? horaActual() : '');
+    mostrarError('hora', '');
+    guardarBorrador();
+    controlDe('hora').focus();
+  }
+
+  // Lo que recibe el foco de cada dato.
+  function controlDe(campo) {
+    if (campo === 'hora' && ui.sobreturno) return $('t-hora');
+    return ['hora', 'motivo'].includes(campo) ? document.querySelector('input[name="' + campo + '"]') || $('t-fecha') : $('t-' + campo);
+  }
+
+  // Pregunta por el permiso cuando ya se sabe a qué número se va a escribir y no se le preguntó antes.
+  let permisoTurno = null;
+  const revisarPermisoTurno = () => permisoTurno.actualizar(mascotaElegida ? mascotaDe(mascotaElegida).telefono : $('t-telefono').value);
+
+  function preguntaPermiso(nombre) {
+    const campo = campoOpciones(nombre, '¿Acepta recibir avisos por WhatsApp?', [['acepta', 'Sí, acepta'], ['baja', 'No quiere']], '');
+    campo.bloque.hidden = true;
+    return {
+      ...campo,
+      elegir: (valor) => { for (const boton of campo.bloque.querySelectorAll('input')) boton.checked = boton.value === valor; },
+      actualizar: (telefono) => { campo.bloque.hidden = !faltaPermiso(telefono); },
+      leer: () => ({ exigePermiso: enProduccion(), ...(!campo.bloque.hidden && campo.valor() && { permiso: campo.valor() }) })
+    };
   }
 
   // Si llegó un cambio que ocupa o libera horarios, se ve sin perder lo elegido ni el foco.
   function actualizarHorasFormulario() {
     const fecha = $('t-fecha').value;
     const puestas = [...document.querySelectorAll('input[name="hora"]')].map((campo) => campo.value);
-    if (!fecha || iguales(puestas, Core.horariosLibres(estado, fecha, new Date()))) return;
+    if (!fecha || ui.sobreturno || iguales(puestas, Core.horariosLibres(estado, fecha, new Date()))) return;
     const conFoco = document.activeElement.name === 'hora' && document.activeElement.value;
     dibujarHorasFormulario(valorElegido('hora'));
     const mismo = conFoco && [...document.querySelectorAll('input[name="hora"]')].find((campo) => campo.value === conFoco);
@@ -1407,7 +1774,8 @@
   function dibujarHoras(lugar, nombre, fecha, elegida) {
     const libres = fecha ? Core.horariosLibres(estado, fecha, new Date()) : [];
     if (!libres.length) {
-      lugar.replaceChildren(h('p', { class: 'ayuda' }, fecha ? 'No quedan horarios ese día. Probá con otro.' : 'Elegí un día para ver los horarios.'));
+      lugar.replaceChildren(h('p', { class: 'ayuda' }, !fecha ? 'Elegí un día para ver los horarios.'
+        : seAtiende(fecha) ? 'No quedan horarios ese día. Probá con otro.' : 'Ese día no se atiende. Probá con otro.'));
       return;
     }
     lugar.replaceChildren(...libres.map((hora) => opcion(nombre, hora, hora === elegida)));
@@ -1432,7 +1800,7 @@
       mascota: $('t-mascota').value,
       motivo: valorElegido('motivo'),
       fecha: $('t-fecha').value,
-      hora: valorElegido('hora')
+      hora: ui.sobreturno ? $('t-hora').value : valorElegido('hora')
     };
   }
 
@@ -1444,7 +1812,7 @@
 
   function elegirDiaFormulario(fecha) {
     $('t-fecha').value = fecha;
-    dibujarHorasFormulario(valorElegido('hora'));
+    dibujarHorasFormulario(leerFormulario().hora);
     mostrarError('fecha', '');
     mostrarError('hora', '');
     guardarBorrador();
@@ -1465,6 +1833,7 @@
     };
     const pisaAlgo = previo && !previo.mascotaId && (previo.dueno || previo.telefono || previo.mascota);
     cerrarHoja();
+    ui.sobreturno = false;
     if (pisaAlgo) {
       cambiar({ ...estado, borrador }, 'Reemplazaste el turno que estabas cargando.', true);
     } else {
@@ -1477,6 +1846,7 @@
 
   function mostrarError(campo, texto) {
     const lugar = $('err-' + campo);
+    if (!lugar) return; // el permiso lleva su propio error
     lugar.textContent = texto || '';
     lugar.hidden = !texto;
     const control = $('t-' + campo);
@@ -1493,33 +1863,34 @@
     for (const campo of [...CAMPOS, 'general']) mostrarError(campo, '');
   }
 
-  function mostrarErrores(errores) {
+  function mostrarErrores({ permiso, ...errores }) {
     limpiarErrores();
+    permisoTurno.fallar(permiso);
     // Con una mascota ya elegida, sus campos están ocultos: el error va arriba.
     const ocultos = mascotaElegida ? ['dueno', 'telefono', 'mascota'] : [];
     const visibles = CAMPOS.filter((campo) => errores[campo] && !ocultos.includes(campo));
     const resto = Object.keys(errores).filter((campo) => !visibles.includes(campo));
 
-    for (const campo of visibles) mostrarError(campo, errores[campo]);
+    for (const campo of visibles) {
+      mostrarError(campo, errores[campo]);
+      animar(campo === 'motivo' || (campo === 'hora' && !ui.sobreturno) ? $('opciones-' + campo) : $('t-' + campo), 'sacudida');
+    }
     if (resto.length) mostrarError('general', resto.map((campo) => errores[campo]).join(' '));
 
     const primero = visibles[0];
-    if (!primero) return;
-    const control = $('t-' + primero) || document.querySelector('input[name="' + primero + '"]') || $('t-fecha');
-    control.focus();
+    if (primero) controlDe(primero).focus();
   }
 
   // Enter lleva al próximo dato que falta; con todo completo, guarda.
   function alApretarEnter(evento) {
     if (evento.key !== 'Enter' || evento.isComposing || !evento.target.matches('input')) return;
-    const datos = leerFormulario();
+    const datos = { ...leerFormulario(), 'hora-libre': '' };
     const orden = mascotaElegida ? ['fecha', 'hora', 'motivo'] : CAMPOS;
-    const actual = orden.indexOf(evento.target.name);
+    const actual = orden.indexOf(evento.target.name === 'hora-libre' ? 'hora' : evento.target.name);
     const siguiente = [...orden.slice(actual + 1), ...orden.slice(0, actual)].find((campo) => !datos[campo].trim());
     if (!siguiente) return;
     evento.preventDefault();
-    const control = $('t-' + siguiente) || document.querySelector('input[name="' + siguiente + '"]') || $('t-fecha');
-    control.focus();
+    controlDe(siguiente).focus();
   }
 
   function guardarTurno(evento) {
@@ -1529,22 +1900,48 @@
       const mascota = mascotaDe(mascotaElegida);
       Object.assign(datos, { dueno: mascota.dueno, telefono: mascota.telefono, mascota: mascota.nombre });
     }
+    intentarTurno({ ...datos, sobreturno: ui.sobreturno, ...permisoTurno.leer() });
+  }
+
+  function intentarTurno(datos) {
     const resultado = Core.crearTurno(estado, datos, new Date());
+    if (!resultado.ok && soloParecida(resultado)) {
+      abrirHoja(pasoParecida, resultado.parecida, datos.telefono, (extra) => intentarTurno({ ...datos, ...extra }));
+      return;
+    }
     if (!resultado.ok) {
+      cerrarHoja();
       if (resultado.errores.hora) dibujarHorasFormulario(datos.hora);
       mostrarErrores(resultado.errores);
       return;
     }
     ui.fecha = datos.fecha;
-    ui.recien = resultado.turnoId;
+    marcarRecien(resultado.turnoId);
     const turno = resultado.estado.turnos.find((t) => t.id === resultado.turnoId);
     const solo = puedeSalirSolo(resultado.estado.mascotas.find((m) => m.id === turno.mascotaId));
     cambiar({ ...resultado.estado, borrador: null }, 'Turno guardado.', true, solo);
     irA('agenda');
     const aviso = { tipo: 'turno', id: resultado.turnoId, recien: true };
-    if (solo) return seguirConAviso(aviso, 'Turno guardado.');
+    if (solo && turno.estado === 'pendiente') return seguirConAviso(aviso, 'Turno guardado.');
+    // Una urgencia que ya llegó, o alguien que no quiere avisos: no hay nada para mandar.
+    if (turno.estado !== 'pendiente' || pidioBaja(mascotaDe(turno.mascotaId))) {
+      cerrarHoja();
+      mostrarFila(resultado.turnoId, true);
+      return mostrarAviso('Turno guardado.' + sinRespaldo(), true);
+    }
     ui.centrar = resultado.turnoId;
     pasoAvisar(aviso);
+  }
+
+  // Hay una mascota con el mismo nombre y dueño, pero otro teléfono: puede ser que lo haya cambiado.
+  const soloParecida = ({ parecida, errores }) => Boolean(parecida) && Object.keys(errores).length === 1;
+
+  function pasoParecida(id, telefono, seguir, volver) {
+    const mascota = mascotaDe(id);
+    mostrarPaso({ titulo: '¿Es la misma mascota?', detalle: mascota.nombre + ' · ' + mascota.dueno, volver },
+      h('p', {}, 'Ya está cargada con el ' + mascota.telefono + '. Ahora escribiste ' + telefono.trim() + '.'),
+      boton('Sí, cambió el teléfono', 'boton-principal boton-ancho', () => seguir({ mascotaId: id })),
+      boton('No, es otra mascota', 'boton-suave boton-ancho', () => seguir({ esOtra: true })));
   }
 
   /* ---------- Hoja (diálogo) ---------- */
@@ -1557,30 +1954,53 @@
   }
 
   function cerrarHoja() {
-    if ($('hoja').open) $('hoja').close();
+    if ($('hoja').open) {
+      cerroHoja = performance.now();
+      $('hoja').close();
+    }
     ubicarAviso();
   }
 
+  let haciaAtras = false; // el paso que se dibuja viene de tocar "Volver"
+  let relojHoja = null;
+
   // Dibuja un paso dentro de la hoja. Todos llevan título y botón de cierre.
-  function mostrarPaso({ titulo, detalle, volver, foco }, ...contenido) {
+  // hojaUsa: ids de los que habla la hoja abierta, o null si no se sabe. rehacer: cómo volver a armarla si cambiaron.
+  let hojaUsa = null;
+  let rehacer = null;
+
+  function mostrarPaso({ titulo, detalle, volver, foco, usa = null }, ...contenido) {
+    const hoja = $('hoja');
+    hojaUsa = usa;
+    rehacer = null;
+    const otroPaso = hoja.open && $('hoja-titulo') && $('hoja-titulo').textContent !== titulo;
     $('hoja-cuerpo').replaceChildren(
       h('div', { class: 'hoja-cabecera' },
-        volver && h('button', { type: 'button', class: 'boton-icono', 'aria-label': 'Volver', onclick: volver }, icono('anterior')),
+        volver && h('button', { type: 'button', class: 'boton-icono', 'aria-label': 'Volver', onclick: () => { haciaAtras = true; volver(); haciaAtras = false; } }, icono('anterior')),
         h('div', { class: 'hoja-titulos' },
           h('h2', { id: 'hoja-titulo', tabindex: '-1' }, titulo),
           detalle && h('p', { class: 'hoja-detalle' }, detalle)),
         h('button', { type: 'button', class: 'boton-icono', 'aria-label': 'Cerrar', onclick: cerrarHoja }, icono('cerrar'))),
       ...contenido.flat().filter(Boolean));
-    if (!$('hoja').open) $('hoja').showModal();
+    if (otroPaso) animar($('hoja-cuerpo'), haciaAtras ? 'entra-atras' : 'entra-adelante');
+    if (!hoja.open) {
+      $('hoja-cuerpo').classList.remove('entra-adelante', 'entra-atras');
+      hoja.inert = false;
+      hoja.classList.add('abriendo');
+      clearTimeout(relojHoja);
+      relojHoja = setTimeout(() => hoja.classList.remove('abriendo'), duracion('--sheet-open-dur'));
+      hoja.showModal();
+    }
     ubicarAviso();
-    $('hoja').style.scrollPaddingBottom = '';
-    $('hoja').scrollTop = 0;
+    hoja.style.scrollPaddingBottom = '';
+    hoja.scrollTop = 0;
     (foco || $('hoja-titulo')).focus();
   }
 
   function alCerrarHoja() {
     ubicarAviso();
     if ($('hoja').open) return; // ya se abrió otro paso
+    $('hoja').inert = true; // mientras termina de irse no recibe el foco
     if (ui.centrar) {
       const id = ui.centrar;
       ui.centrar = null;
@@ -1588,7 +2008,7 @@
     }
     if (abridor && enfocarClave(abridor)) return;
     const activo = document.activeElement;
-    if (activo && activo !== document.body && activo.getClientRects().length) return;
+    if (activo && activo !== document.body && seUsa(activo)) return;
     enfocarTitulo();
   }
 
@@ -1613,6 +2033,7 @@
       error.hidden = !texto;
       if (texto) {
         control.setAttribute('aria-invalid', 'true');
+        animar(control, 'sacudida');
         control.focus();
       } else control.removeAttribute('aria-invalid');
     };
@@ -1653,6 +2074,10 @@
     const { mascota, mensaje, detalle } = datosDelAviso(aviso);
     const destino = Core.telefonoDestino(estado, mascota.id);
     if (destino.motivo === 'inactiva') return pasoSinAviso(mascota, 'Sus avisos están frenados.');
+    if (destino.motivo === 'baja') {
+      return pasoSinAviso(mascota, 'Pidió no recibir avisos por WhatsApp.',
+        boton('Volvió a aceptar', 'boton-suave boton-ancho', () => { if (anotarPermiso(mascota, 'acepta')) pasoAvisar(aviso); }));
+    }
 
     // Un turno que ya pasó no se avisa: a lo sumo se corrige el teléfono.
     const turno = aviso.tipo === 'turno' && turnoDe(aviso.id);
@@ -1714,11 +2139,16 @@
       h('div', { class: 'destino' },
         h('p', {}, mascota.ejemplo ? 'Va al teléfono de prueba ' : 'Va al ', h('strong', {}, numeroLegible(destino.numero))),
         boton('Cambiar', 'boton-texto', () => pasoDatos(aviso, mascota, { telefono: true }))),
+      faltaPermiso(mascota.telefono) && h('div', { class: 'nota-dia' },
+        h('p', {}, 'Todavía no le preguntaron si acepta avisos.'),
+        boton('Ya aceptó', 'boton-texto', () => { if (anotarPermiso(mascota, 'acepta')) pasoAvisar(aviso); })),
       red && aviso.id && h('div', { 'data-envio': aviso.tipo + ':' + aviso.id, 'data-nota': true, class: 'nota-envio' }, notaEnvio(aviso.tipo, aviso.id)),
       h('div', { class: 'chat' }, h('p', { class: 'chat-globo' }, mensaje)),
       enlace,
       boton([icono('copiar'), 'Copiar mensaje'], 'boton-suave boton-ancho', copiar),
       copiado, aMano, pregunta);
+    const huella = () => JSON.stringify([aviso.id && itemDe(aviso.tipo, aviso.id) && datosDelAviso(aviso).mensaje, Core.telefonoDestino(estado, mascota.id)]);
+    rehacer = { huella, previa: huella(), hacer: () => pasoAvisar(aviso) };
   }
 
   async function copiarTexto(texto) {
@@ -1747,9 +2177,13 @@
     return '';
   }
 
-  function pasoSinAviso(mascota, texto) {
+  const anotarPermiso = (mascota, valor) => aplicar(Core.registrarPermiso(estado, mascota.telefono, valor, 'mostrador', new Date()),
+    valor === 'acepta' ? 'Anotado: acepta avisos.' : 'Anotado: no se le manda nada más.');
+
+  function pasoSinAviso(mascota, texto, ...otros) {
     mostrarPaso({ titulo: 'No hay aviso para mandar', detalle: mascota.nombre + ' · ' + mascota.dueno },
       h('p', {}, texto),
+      ...otros,
       boton('Cerrar', 'boton-suave boton-ancho', cerrarHoja));
   }
 
@@ -1914,7 +2348,7 @@
     const anotar = (texto) => fallar(responder(turnoId, tipo, { texto }, esPregunta ? 'Pregunta anotada.' : 'Demora anotada.'));
     const anotarEscrito = (texto) => anotar(texto && (esPregunta ? 'Pregunta: ' : 'Llega tarde: ') + texto);
 
-    mostrarPaso({ titulo: esPregunta ? 'Anotá la pregunta' : 'Llega tarde', detalle: mascota.nombre + ' · ' + mascota.dueno, volver, foco: control },
+    mostrarPaso({ titulo: esPregunta ? 'Anotá la pregunta' : 'Llega tarde', detalle: mascota.nombre + ' · ' + mascota.dueno, volver, foco: control, usa: [turnoId, mascota.id] },
       h('form', { novalidate: true, onsubmit: (evento) => { evento.preventDefault(); anotarEscrito(control.value.trim()); } },
         !esPregunta && h('div', { class: 'opciones' },
           ['10 minutos', '20 minutos', '30 minutos'].map((demora) => boton(demora, 'boton-suave', () => anotar('Llega ' + demora + ' tarde.')))),
@@ -1970,43 +2404,99 @@
     mostrarPaso({ titulo: mascota.nombre, detalle: (especie ? especie + ' · ' : '') + mascota.dueno, volver },
       h('div', { class: 'perfil-telefono' }, icono('telefono'), h('span', {}, telefonoDelPerfil(mascota))),
       mascota.activa && mascota.telefonoMal && etiqueta('alerta', 'Teléfono para corregir', 'urgente'),
-      mascota.activa
-        ? h('div', { class: 'botones-par' },
-          boton('Registrar venta', 'boton-principal', () => pasoVenta(conUltimaVenta({ mascotaId, desdePerfil: true }), aqui)),
-          boton('Dar turno', 'boton-suave', () => darTurno({ mascotaId })))
-        : etiqueta('silencio', 'No recibe avisos', 'cancelado'),
+      (!mascota.activa || pidioBaja(mascota)) && etiqueta('silencio', 'No recibe avisos', 'cancelado'),
+      mascota.activa && [
+        boton('Dar turno', 'boton-principal boton-ancho', () => darTurno({ mascotaId })),
+        h('div', { class: 'botones-par' },
+          boton('Registrar vacuna', 'boton-suave', () => pasoVacuna({ mascotaId, desdePerfil: true }, aqui)),
+          boton('Registrar venta', 'boton-suave', () => pasoVenta(conUltimaVenta({ mascotaId, desdePerfil: true }), aqui)))
+      ],
       proximoRecordatorio(vigentes),
       grupoPerfil('Antiparasitarios', ventas, 'Sin ventas registradas.', (venta) => {
         const vigente = vigentes.find((p) => p.id === venta.id);
         return [
           h('p', { class: 'dato-titulo' }, nombreProducto(venta)),
           h('p', { class: 'turno-detalle' }, textoPlazo(venta)),
-          h('div', { class: 'turno-estado', 'data-envio': vigente && 'preventivo:' + venta.id }, vigente ? etiquetasAntiparasitario(vigente) : etiqueta('historial', 'Historial', 'cancelado'))
+          h('div', { class: 'turno-estado', 'data-envio': vigente && 'preventivo:' + venta.id }, vigente ? etiquetasAntiparasitario(vigente) : etiqueta('historial', 'Historial', 'cancelado')),
+          corregirRegistro(venta, aqui)
         ];
       }),
-      grupoPerfil('Vacunas', vacunas, 'Sin vacunas registradas.', (vacuna) => {
-        const dias = Core.diasEntre(hoy(), vacuna.vence);
-        return [
-          h('p', { class: 'dato-titulo' }, nombreProducto(vacuna)),
-          h('p', { class: 'turno-detalle' + (dias < 0 ? ' urgente' : '') }, textoVencimiento(dias))
-        ];
-      }),
+      grupoPerfil('Vacunas', vacunas, 'Sin vacunas registradas.', (vacuna) => [
+        h('p', { class: 'dato-titulo' }, nombreProducto(vacuna)),
+        h('p', { class: 'turno-detalle' }, (vacuna.venta ? 'Aplicada el ' + conAnio(vacuna.venta) + '. ' : '') + 'Próxima: ' + conAnio(vacuna.vence)),
+        h('div', { class: 'turno-estado', 'data-envio': vacuna.vigente && 'preventivo:' + vacuna.id },
+          vacuna.vigente ? etiquetasVacuna(vacuna) : etiqueta('historial', 'Historial', 'cancelado')),
+        corregirRegistro(vacuna, aqui)
+      ]),
       grupoPerfil('Turnos', turnos, 'Sin turnos.', (turno) => [
         h('p', { class: 'dato-titulo' }, mayuscula(diaHablado(turno.fecha)) + ' a las ' + turno.hora),
         h('p', { class: 'turno-detalle' }, turno.motivo),
         // En un turno que ya pasó, "Sin avisar" o "Avisado" no dicen nada útil.
-        (!yaPaso(turno.fecha, turno.hora) || turno.estado === 'cancelado') && h('div', { class: 'turno-estado', 'data-envio': 'turno:' + turno.id }, etiquetasTurno(turno))
+        (!yaPaso(turno.fecha, turno.hora) || turno.estado === 'cancelado' || 'asistio' in turno) && h('div', { class: 'turno-estado', 'data-envio': 'turno:' + turno.id }, etiquetasTurno(turno))
       ]),
+      enProduccion() && historialViejo(mascota),
+      h('div', { class: 'perfil-otras' },
+        boton('Ver cliente', 'boton-texto', () => pasoCliente(mascotaId, aqui)),
+        !mascota.ejemplo && boton('Editar datos', 'boton-texto', () => pasoEditar(mascotaId, aqui)),
+        !mascota.activa && boton('Fue un error: reactivar', 'boton-texto', () => { if (aplicar(Core.reactivarMascota(estado, mascotaId), 'Volvió a estar activa.')) aqui(); })),
       mascota.activa && h('div', { class: 'perfil-otras' },
         mascota.telefonoMal
-          ? boton('Corregir teléfono', 'boton-texto', () => pasoDatos({ volver: aqui }, mascota, { telefono: true, soloCorregir: true }))
+          ? [boton('Corregir teléfono', 'boton-texto', () => pasoDatos({ volver: aqui }, mascota, { telefono: true, soloCorregir: true })),
+            boton('El número era correcto', 'boton-texto', () => { if (aplicar(Core.desmarcarTelefono(estado, mascotaId), 'Sacamos la marca del teléfono.')) aqui(); })]
           : (mascota.ejemplo ? estado.telefonoPrueba : mascota.telefono)
             && boton('Número equivocado', 'boton-texto', () => marcarTelefonoMal(mascota, aqui)),
         boton('La mascota falleció', 'boton-texto', () => pasoFallecio(mascota, aqui, () => registrarFallecimiento(mascota)))));
   }
 
+  const conAnio = (fecha) => diaYMes(fecha) + ' de ' + fecha.slice(0, 4);
+
+  // Cada venta o vacuna se puede sacar si se cargó mal, o dejar de avisar si ya no corresponde.
+  function corregirRegistro(registro, volver) {
+    if (!registro.vigente && !registro.venta) return null;
+    return h('button', { type: 'button', class: 'boton boton-texto registro-corregir', onclick: () => pasoRegistro(registro, volver) },
+      'Corregir', h('span', { class: 'solo-lector' }, ', ' + nombreProducto(registro)));
+  }
+
+  function pasoRegistro(registro, volver) {
+    const esVacuna = registro.tipo === 'vacuna';
+    const hacer = (resultado, texto) => () => { if (aplicar(resultado(), texto)) volver(); };
+    mostrarPaso({ titulo: nombreProducto(registro), detalle: mascotaDe(registro.mascotaId).nombre + (registro.venta ? ' · ' + conAnio(registro.venta) : ''), volver },
+      registro.vigente && [
+        h('p', {}, 'Si ya no corresponde, queda en el historial y no se avisa más.'),
+        boton('Ya no corresponde', 'boton-principal boton-ancho', hacer(() => Core.descartarPreventivo(estado, registro.id), 'Pasó al historial.'))
+      ],
+      registro.venta && [
+        h('p', {}, 'Si se cargó por error, se borra' + (registro.vigente ? ' y vuelve a valer la anterior, si había.' : '.')),
+        boton(esVacuna ? 'Borrar esta vacuna' : 'Borrar esta venta', 'boton-suave boton-ancho', hacer(() => Core.anularPreventivo(estado, registro.id), esVacuna ? 'Vacuna borrada.' : 'Venta borrada.'))
+      ]);
+  }
+
+  // Lo de hace más de un año no viaja con la agenda: se pide cuando hace falta.
+  function historialViejo(mascota) {
+    const lugar = h('div', { class: 'perfil-otras' });
+    lugar.append(boton('Ver lo de hace más de un año', 'boton-texto', async (evento) => {
+      evento.currentTarget.disabled = true;
+      const { turnos, preventivos } = await pedirHistorial(mascota.id);
+      lugar.replaceChildren(grupoPerfil('Hace más de un año', [
+        ...turnos.map((t) => ({ fecha: t.fecha, texto: t.motivo + (t.estado === 'cancelado' ? ' (cancelado)' : t.asistio === false ? ' (faltó)' : '') })),
+        ...preventivos.map((p) => ({ fecha: p.venta || p.vence, texto: nombreProducto(p) }))
+      ].sort((a, b) => (a.fecha < b.fecha ? 1 : -1)), turnos.error || 'No hay nada más.', (x) => [
+        h('p', { class: 'dato-titulo' }, conAnio(x.fecha)), h('p', { class: 'turno-detalle' }, x.texto)
+      ]));
+    }));
+    return lugar;
+  }
+
+  async function pedirHistorial(id) {
+    try {
+      const { codigo, datos } = await pedir({}, '/api/historial?mascota=' + encodeURIComponent(id));
+      if (codigo === 200) return datos;
+    } catch (error) { /* se dice abajo */ }
+    return { turnos: Object.assign([], { error: 'No se pudo consultar. Probá de nuevo.' }), preventivos: [] };
+  }
+
   function marcarTelefonoMal(mascota, volver) {
-    const resultado = Core.marcarTelefonoMal(estado, mascota.id);
+    const resultado = Core.marcarTelefonoMal(estado, mascota.id, new Date());
     if (!resultado.ok) return mostrarAviso(primerError(resultado.errores), false);
     cambiar(resultado.estado, 'Anotado: número equivocado.');
     volver();
@@ -2078,6 +2568,7 @@
     const meses = campoOpciones('v-meses', 'Duración', Core.DURACIONES.map((n) => [String(n), plural(n, 'mes', 'meses')]), String(venta.meses || ''));
     const producto = campoHoja({ id: 'v-producto', etiqueta: 'Producto (opcional)', type: 'text', maxlength: '60', enterkeyhint: 'done', value: venta.producto || '' });
     const fecha = campoHoja({ id: 'v-fecha', etiqueta: 'Fecha de venta', type: 'date', min: Core.sumarMeses(hoy(), -3), max: hoy(), value: venta.fecha || hoy() });
+    const permiso = preguntaPermiso('v-permiso');
     const resumen = h('div', { class: 'resumen-venta', role: 'status' });
     const pie = h('div', { class: 'hoja-pie' }, resumen,
       h('button', { type: 'submit', class: 'boton boton-principal boton-ancho' }, 'Guardar venta'));
@@ -2099,21 +2590,25 @@
       };
     }
 
-    const guardarVenta = (evento) => {
-      evento.preventDefault();
-      const resultado = Core.registrarVenta(estado, leer(), new Date());
+    const guardarVenta = (evento, extra = {}) => {
+      if (evento) evento.preventDefault();
+      const datos = { ...leer(), ...permiso.leer(), ...extra };
+      const resultado = Core.registrarVenta(estado, datos, new Date());
+      if (!resultado.ok && soloParecida(resultado)) {
+        return pasoParecida(resultado.parecida, datos.telefono, (cual) => guardarVenta(null, cual), () => pasoVenta(datos, volver));
+      }
       if (!resultado.ok) {
         const errores = resultado.errores;
         // De abajo hacia arriba: el foco queda en el primer error que se ve.
+        permiso.fallar(errores.permiso);
         fecha.fallar(errores.fecha);
         meses.fallar(errores.meses);
         tipo.fallar(errores.tipo);
         quien.fallar(errores);
-        const error = formulario.querySelector('.error:not([hidden])');
-        (error.closest('.campo') || error).scrollIntoView({ block: 'center' });
+        mostrarPrimerError(formulario);
         return;
       }
-      ui.recien = resultado.preventivoId;
+      marcarRecien(resultado.preventivoId);
       const aviso = { tipo: 'preventivo', id: resultado.preventivoId, recien: true };
       const solo = resultado.vigente && puedeSalirSolo(resultado.estado.mascotas.find((m) => m.id === resultado.mascotaId)) && Core.programados(resultado.estado, new Date()).some((x) => x.id === aviso.id && x.tipo === aviso.tipo && x.listo);
       if (!venta.desdePerfil) cerrarHoja();
@@ -2128,8 +2623,9 @@
     };
 
     const formulario = h('form', { novalidate: true, onsubmit: guardarVenta },
-      quien.bloque, tipo.bloque, meses.bloque, producto.bloque, fecha.bloque, pie);
+      quien.bloque, tipo.bloque, meses.bloque, producto.bloque, fecha.bloque, permiso.bloque, pie);
     const actualizar = () => {
+      permiso.actualizar(quien.leer().telefono);
       const textos = resumenVenta(leer());
       if (textos.join() === resumen.dataset.textos) return; // no repetirlo al lector de pantalla
       resumen.dataset.textos = textos.join();
@@ -2140,9 +2636,91 @@
 
     // En el celular no se abre el teclado de entrada: taparía las sugerencias.
     const conTeclado = window.matchMedia('(pointer: fine)').matches;
-    mostrarPaso({ titulo: 'Registrar venta', volver, foco: elegida ? tipo.control() : (venta.nueva || conTeclado) ? quien.control : null }, formulario);
+    mostrarPaso({ titulo: 'Registrar venta', volver, foco: elegida ? tipo.control() : (venta.nueva || conTeclado) ? quien.control : null, usa: [venta.mascotaId] }, formulario);
     actualizar();
     cuidarPie(pie);
+  }
+
+  function mostrarPrimerError(formulario) {
+    const error = formulario.querySelector('.error:not([hidden])');
+    if (error) (error.closest('.campo') || error).scrollIntoView({ block: 'center' });
+  }
+
+  /* ---------- Registrar vacuna aplicada ---------- */
+
+  const VACUNAS = { perro: ['Antirrábica', 'Quíntuple', 'Séxtuple', 'Tos de las perreras'], gato: ['Antirrábica', 'Triple felina', 'Leucemia felina'] };
+
+  // vacuna: lo cargado hasta ahora, como en pasoVenta.
+  function pasoVacuna(vacuna, volver) {
+    const elegida = vacuna.mascotaId ? mascotaDe(vacuna.mascotaId) : null;
+    const seguirCon = (cambios) => pasoVacuna({ ...leer(), ...cambios }, volver);
+    const quien = elegida ? quienElegida(elegida, () => seguirCon({ mascotaId: null, buscar: '' }))
+      : vacuna.nueva ? quienNueva(vacuna, () => seguirCon({ nueva: false }))
+        : quienBuscar(vacuna, (mascotaId) => seguirCon({ mascotaId }), (nombre) => seguirCon({ nueva: true, mascota: nombre }));
+
+    const comunes = VACUNAS[elegida && elegida.especie] || [...new Set([...VACUNAS.perro, ...VACUNAS.gato])];
+    const producto = campoHoja({ id: 'c-producto', etiqueta: 'Vacuna', type: 'text', maxlength: '60', enterkeyhint: 'next', value: vacuna.producto || '' });
+    const sugeridas = h('div', { class: 'opciones' }, comunes.map((nombre) =>
+      boton(nombre, 'boton-suave', () => { producto.control.value = nombre; producto.fallar(''); })));
+    const fecha = campoHoja({ id: 'c-fecha', etiqueta: 'Aplicada el', type: 'date', max: hoy(), value: vacuna.fecha || hoy() });
+    const vence = campoHoja({ id: 'c-vence', etiqueta: 'Próxima dosis', type: 'date', min: hoy(), value: vacuna.vence || Core.sumarMeses(vacuna.fecha || hoy(), 12) });
+    const cuando = h('p', { class: 'ayuda', role: 'status' });
+    const permiso = preguntaPermiso('c-permiso');
+    const desde = () => fecha.control.value || hoy();
+    const poner = (calcular) => () => { vence.control.value = calcular(desde()); vence.fallar(''); actualizar(); };
+
+    function leer() {
+      return { ...vacuna, ...quien.leer(), producto: producto.control.value.trim(), fecha: fecha.control.value, vence: vence.control.value };
+    }
+
+    const guardarVacuna = (evento, extra = {}) => {
+      if (evento) evento.preventDefault();
+      const datos = { ...leer(), ...permiso.leer(), ...extra };
+      const resultado = Core.registrarVacuna(estado, datos, new Date());
+      if (!resultado.ok && soloParecida(resultado)) {
+        return pasoParecida(resultado.parecida, datos.telefono, (cual) => guardarVacuna(null, cual), () => pasoVacuna(datos, volver));
+      }
+      if (!resultado.ok) {
+        const { errores } = resultado;
+        permiso.fallar(errores.permiso);
+        vence.fallar(errores.vence);
+        fecha.fallar(errores.fecha);
+        producto.fallar(errores.producto);
+        quien.fallar(errores);
+        mostrarPrimerError(formulario);
+        return;
+      }
+      marcarRecien(resultado.preventivoId);
+      if (!vacuna.desdePerfil) cerrarHoja();
+      const proxima = estado.preventivos.length < resultado.estado.preventivos.length && resultado.vigente;
+      cambiar(resultado.estado, proxima ? 'Vacuna registrada. Próxima: ' + conAnio(datos.vence) + '.' : 'Guardada en el historial.');
+      if (vacuna.desdePerfil) volver();
+    };
+
+    const formulario = h('form', { novalidate: true, onsubmit: guardarVacuna },
+      quien.bloque,
+      h('div', { class: 'campo-con-sugeridas' }, producto.bloque, sugeridas),
+      fecha.bloque,
+      h('div', { class: 'campo-con-sugeridas' }, vence.bloque,
+        h('div', { class: 'opciones' },
+          boton('En 21 días', 'boton-suave', poner((dia) => Core.sumarDias(dia, 21))),
+          boton('En 1 año', 'boton-suave', poner((dia) => Core.sumarMeses(dia, 12)))),
+        cuando),
+      permiso.bloque,
+      h('button', { type: 'submit', class: 'boton boton-principal boton-ancho' }, 'Guardar vacuna'));
+
+    function actualizar() {
+      permiso.actualizar(quien.leer().telefono);
+      const dia = vence.control.value;
+      const texto = dia && dia > hoy() ? 'Toca avisar el ' + conAnio(Core.sumarDias(dia, -Core.DIAS_ANTES_VACUNA)) + ', una semana antes.' : '';
+      if (cuando.textContent !== texto) cuando.textContent = texto;
+    }
+    formulario.addEventListener('input', actualizar);
+    formulario.addEventListener('change', actualizar);
+
+    const conTeclado = window.matchMedia('(pointer: fine)').matches;
+    mostrarPaso({ titulo: 'Registrar vacuna aplicada', volver, foco: elegida ? producto.control : vacuna.nueva || conTeclado ? quien.control : null, usa: [vacuna.mascotaId] }, formulario);
+    actualizar();
   }
 
   // El pie fijo cambia de alto con el resumen: el campo en uso nunca queda debajo.
@@ -2207,10 +2785,13 @@
     };
   }
 
+  const ESPECIES = [['perro', 'Perro'], ['gato', 'Gato'], ['otro', 'Otra']];
+
   function quienNueva(venta, alBuscar) {
     const mascota = campoHoja({ id: 'v-mascota', etiqueta: 'Mascota', type: 'text', maxlength: '40', autocapitalize: 'words', enterkeyhint: 'next', value: venta.mascota || '' });
     const dueno = campoHoja({ id: 'v-dueno', etiqueta: 'Dueño o dueña', type: 'text', maxlength: '60', autocapitalize: 'words', enterkeyhint: 'next', value: venta.dueno || '' });
     const telefono = campoHoja({ id: 'v-telefono', etiqueta: 'Teléfono', type: 'tel', inputmode: 'tel', maxlength: '30', placeholder: '11 5555-1234', enterkeyhint: 'next', value: venta.telefono || '' });
+    const especie = campoOpciones('v-especie', 'Especie', ESPECIES, venta.especie || '');
     const campos = [mascota, dueno, telefono];
     // Enter pasa al siguiente dato que falta.
     const alTeclear = (evento) => {
@@ -2222,10 +2803,10 @@
     };
     return {
       bloque: h('div', { class: 'mascota-nueva', onkeydown: alTeclear },
-        campos.map((campo) => campo.bloque),
-        boton('Buscar una ya cargada', 'boton-texto', alBuscar)),
+        mascota.bloque, especie.bloque, dueno.bloque, telefono.bloque,
+        alBuscar && boton('Buscar una ya cargada', 'boton-texto', alBuscar)),
       control: mascota.control.value ? dueno.control : mascota.control,
-      leer: () => ({ mascota: mascota.control.value, dueno: dueno.control.value, telefono: telefono.control.value }),
+      leer: () => ({ mascota: mascota.control.value, especie: especie.valor() || 'otro', dueno: dueno.control.value, telefono: telefono.control.value }),
       fallar: (errores) => {
         telefono.fallar(errores.telefono);
         dueno.fallar(errores.dueno);
@@ -2288,7 +2869,10 @@
     const fallar = (texto) => {
       error.textContent = texto || '';
       error.hidden = !texto;
-      if (texto) control().focus();
+      if (texto) {
+        animar(bloque.querySelector('.opciones'), 'sacudida');
+        control().focus();
+      }
     };
     bloque.addEventListener('change', () => fallar(''));
     return { bloque, control, fallar, valor: () => (bloque.querySelector('input:checked') || { value: '' }).value };
@@ -2297,6 +2881,7 @@
   /* ---------- Ajustes ---------- */
 
   function pasoAjustes() {
+    if (enProduccion()) return pasoAjustesProduccion();
     const local = campoHoja({ id: 'a-local', etiqueta: 'Nombre de la veterinaria', type: 'text', maxlength: '60', value: estado.local, ayuda: 'Aparece arriba y en los mensajes.' });
     const telefono = campoHoja({
       id: 'a-telefono', etiqueta: 'Teléfono de prueba', type: 'tel', inputmode: 'tel', maxlength: '30', placeholder: '11 5555-1234',
@@ -2325,19 +2910,343 @@
       cambiar(nuevo, 'Ajustes guardados.');
     };
 
-    mostrarPaso({ titulo: 'Ajustes de la demo' },
+    mostrarPaso({ titulo: 'Ajustes de la demo', usa: [] },
       red && red.envio.modo === 'meta' && red.envio.respuestas === false
         && h('p', { class: 'nota-dia' }, 'Acá no se ve si un mensaje se entregó, se leyó o falló después de salir, ni lo que contesta el cliente. Anotalo con Registrar respuesta.'),
       !guardaBien && h('p', { class: 'nota-dia' }, 'Este navegador no guarda los datos: se pierden al cerrar la página.'),
       h('form', { novalidate: true, onsubmit: guardarAjustes }, local.bloque, telefono.bloque,
         h('button', { type: 'submit', class: 'boton boton-principal boton-ancho' }, 'Guardar')),
+      boton('Días y horarios de atención', 'boton-suave boton-ancho', () => pasoHorario(pasoAjustes)),
       h('div', { class: 'reiniciar' },
         h('p', {}, 'Volvé a los datos de ejemplo antes de la próxima visita.'),
         boton('Reiniciar demo', 'boton-suave boton-ancho', () => pasoReiniciar(pasoAjustes))));
   }
 
+  function pasoAjustesProduccion() {
+    const local = campoHoja({ id: 'a-local', etiqueta: 'Nombre de la veterinaria', type: 'text', maxlength: '60', value: faltaLocal() ? '' : estado.local, ayuda: 'Aparece arriba y en los mensajes.' });
+    const guardarNombre = (evento) => {
+      evento.preventDefault();
+      const nombre = local.control.value.trim();
+      local.fallar(nombre ? '' : 'Escribí el nombre de la veterinaria.');
+      if (!nombre) return;
+      cerrarHoja();
+      cambiar({ ...estado, local: nombre }, 'Nombre guardado.');
+    };
+    const { copia, usuario } = red.programa;
+    mostrarPaso({ titulo: 'Ajustes', usa: [] },
+      red.envio.modo === 'meta' && red.envio.respuestas === false
+        && h('p', { class: 'nota-dia' }, 'Acá no se ve si un mensaje se entregó, se leyó o falló después de salir, ni lo que contesta el cliente. Anotalo con Registrar respuesta.'),
+      h('form', { novalidate: true, onsubmit: guardarNombre }, local.bloque,
+        h('button', { type: 'submit', class: 'boton boton-principal boton-ancho' }, 'Guardar nombre')),
+      boton('Días y horarios de atención', 'boton-suave boton-ancho', () => pasoHorario(pasoAjustes)),
+      h('section', { class: 'perfil-grupo' },
+        h('h3', {}, 'Copias de seguridad'),
+        h('p', { class: 'turno-detalle' + (copia && copia.problema ? ' urgente' : '') }, !copia ? 'Todavía no se hizo ninguna.'
+          : copia.problema || (copia.afuera ? 'La de hoy está hecha, también fuera de esta computadora.' : 'La de hoy está hecha, pero solo en esta computadora: si se rompe, se pierde. Pedile a quien instaló el programa que configure la externa.'))),
+      h('section', { class: 'perfil-grupo' },
+        h('h3', {}, 'Tu usuario'),
+        h('p', { class: 'turno-detalle' }, 'Entraste como ' + usuario + '.'),
+        h('div', { class: 'botones-par ajustes-usuario' },
+          boton('Cambiar contraseña', 'boton-suave', () => pasoClave(pasoAjustes)),
+          boton('Salir', 'boton-suave', salir))));
+  }
+
+  function pasoClave(volver) {
+    const campo = (id, nombre, autocompletar, ayuda) => campoHoja({ id, etiqueta: nombre, type: 'password', maxlength: '200', autocomplete: autocompletar, ayuda });
+    const actual = campo('k-actual', 'Contraseña actual', 'current-password');
+    const nueva = campo('k-nueva', 'Contraseña nueva', 'new-password', 'Al menos 10 caracteres. Varias palabras sueltas sirven y se recuerdan mejor.');
+    const guardarClave = async (evento) => {
+      evento.preventDefault();
+      actual.fallar('');
+      nueva.fallar('');
+      try {
+        const { codigo, datos } = await mandar('/api/clave', { actual: actual.control.value, nueva: nueva.control.value });
+        if (codigo === 200) {
+          cerrarHoja();
+          return mostrarAviso('Contraseña cambiada. Se cerraron tus otras sesiones.', false);
+        }
+        const texto = (datos && datos.error) || 'No se pudo cambiar. Probá de nuevo.';
+        (/actual|intentos/.test(texto) ? actual : nueva).fallar(texto);
+      } catch (error) {
+        nueva.fallar('No hay conexión. Probá de nuevo.');
+      }
+    };
+    mostrarPaso({ titulo: 'Cambiar contraseña', detalle: red.programa.usuario, volver, foco: actual.control, usa: [] },
+      h('form', { novalidate: true, onsubmit: guardarClave }, actual.bloque, nueva.bloque,
+        h('button', { type: 'submit', class: 'boton boton-principal boton-ancho' }, 'Cambiar')));
+  }
+
+  async function salir() {
+    if (faltaGuardar()) await sincronizar();
+    if (faltaGuardar()) return mostrarAviso('Hay cambios sin guardar. Esperá a que vuelva la conexión y salí de nuevo.', false);
+    try {
+      await mandar('/api/salir', {});
+      sessionStorage.removeItem(CLAVE_BORRADOR); // no queda nada de la agenda en este navegador
+      sessionStorage.removeItem(CLAVE_SIN_GUARDAR);
+      location.replace('/entrar.html');
+    } catch (error) {
+      mostrarAviso('No se pudo salir. Probá de nuevo.', false);
+    }
+  }
+
+  /* ---------- Días y horarios ---------- */
+
+  const SEMANA = [[1, 'Lunes'], [2, 'Martes'], [3, 'Miércoles'], [4, 'Jueves'], [5, 'Viernes'], [6, 'Sábado'], [0, 'Domingo']];
+
+  function pasoHorario(volver) {
+    // Sin configurar, la agenda atiende todos los días de 9 a 19.
+    const actual = estado.horario || { paso: 30, dias: Array(7).fill([['09:00', '19:00']]), feriados: [] };
+    const paso = campoOpciones('h-paso', 'Un turno cada', Core.PASOS.map((n) => [String(n), n + ' min']), String(actual.paso));
+    const error = h('p', { class: 'error', role: 'alert', hidden: true });
+    const hora = (dia, cual, valor) => h('input', { type: 'time', 'aria-label': dia + ', ' + cual, value: valor || '' });
+
+    const filas = SEMANA.map(([numero, nombre]) => {
+      const [una = [], otra = []] = actual.dias[numero];
+      const horas = [hora(nombre, 'desde', una[0]), hora(nombre, 'hasta', una[1]), hora(nombre, 'vuelve a abrir', otra[0]), hora(nombre, 'cierra', otra[1])];
+      return {
+        numero, horas,
+        leer: () => [[horas[0].value, horas[1].value], [horas[2].value, horas[3].value]].filter((franja) => franja.some(Boolean)),
+        bloque: h('div', { class: 'horario-dia' }, h('p', { class: 'dato-titulo' }, nombre),
+          h('div', { class: 'horario-horas' }, horas[0], h('span', {}, 'a'), horas[1]),
+          h('div', { class: 'horario-horas' }, horas[2], h('span', {}, 'a'), horas[3]))
+      };
+    });
+    const copiarLunes = () => {
+      for (const fila of filas.slice(1, 5)) fila.horas.forEach((campo, i) => { campo.value = filas[0].horas[i].value; });
+    };
+
+    let feriados = actual.feriados.filter((dia) => dia >= hoy());
+    const listaFeriados = h('ul', { class: 'feriados' });
+    const nuevo = campoHoja({ id: 'h-feriado', etiqueta: 'Feriados y días cerrados', type: 'date', min: hoy() });
+    const dibujarFeriados = () => listaFeriados.replaceChildren(...feriados.map((dia) => h('li', {}, mayuscula(Core.fechaLarga(dia)),
+      h('button', { type: 'button', class: 'boton boton-texto', onclick: () => { feriados = feriados.filter((x) => x !== dia); dibujarFeriados(); nuevo.control.focus(); } },
+        'Sacar', h('span', { class: 'solo-lector' }, ', ' + Core.fechaLarga(dia))))));
+    const agregar = () => {
+      const dia = nuevo.control.value;
+      nuevo.fallar(!dia ? 'Elegí el día.' : dia < hoy() ? 'Ese día ya pasó.' : '');
+      if (!dia || dia < hoy()) return;
+      feriados = [...new Set([...feriados, dia])].sort();
+      nuevo.control.value = '';
+      dibujarFeriados();
+    };
+    dibujarFeriados();
+
+    const guardarHorario = (evento) => {
+      evento.preventDefault();
+      if (nuevo.control.value) agregar(); // eligió el día y no llegó a tocar "Agregar"
+      const dias = Array(7);
+      for (const fila of filas) dias[fila.numero] = fila.leer();
+      const resultado = Core.guardarHorario(estado, { paso: Number(paso.valor()), dias, feriados });
+      error.hidden = resultado.ok;
+      error.textContent = resultado.ok ? '' : primerError(resultado.errores);
+      if (!resultado.ok) return error.scrollIntoView({ block: 'center' });
+      const afuera = estado.turnos.filter((t) => t.estado !== 'cancelado' && !t.sobreturno && !yaPaso(t.fecha, t.hora)
+        && !Core.horariosDe(resultado.estado, t.fecha).includes(t.hora)).length;
+      cerrarHoja();
+      cambiar(resultado.estado, 'Horarios guardados.' + (afuera ? ' ' + plural(afuera, 'turno ya dado queda', 'turnos ya dados quedan') + ' fuera del horario nuevo: no se cambian.' : ''));
+    };
+
+    mostrarPaso({ titulo: 'Días y horarios', detalle: 'Dejá vacío lo que no atendés. El segundo renglón es para la tarde, si cortan al mediodía.', volver, usa: [] },
+      h('form', { novalidate: true, onsubmit: guardarHorario },
+        h('div', { class: 'horario' }, filas[0].bloque,
+          boton('Copiar el lunes a martes, miércoles, jueves y viernes', 'boton-texto', copiarLunes),
+          filas.slice(1).map((fila) => fila.bloque)),
+        error, paso.bloque,
+        h('div', { class: 'campo-con-sugeridas' }, nuevo.bloque, boton('Agregar día cerrado', 'boton-suave', agregar), listaFeriados),
+        h('button', { type: 'submit', class: 'boton boton-principal boton-ancho' }, 'Guardar horarios')));
+  }
+
+  /* ---------- Clientes ---------- */
+
+  function losClientes(texto) {
+    const palabras = sinAcentos(texto).split(/\s+/).filter(Boolean);
+    const digitos = texto.replace(/\D/g, '');
+    const esNumero = digitos.length >= 4 && /^[\d\s()+-]+$/.test(texto.trim());
+    // Las últimas ocho cifras alcanzan, aunque se escriba con 0, con 15 o con +54.
+    const cola = digitos.slice(-8);
+    return Core.clientes(estado).filter((cliente) => {
+      if (esNumero) return (cliente.numero || cliente.telefono.replace(/\D/g, '')).includes(cola);
+      const nombres = sinAcentos([cliente.dueno, ...cliente.mascotas.map((m) => m.dueno + ' ' + m.nombre)].join(' '));
+      return palabras.every((palabra) => nombres.includes(palabra));
+    });
+  }
+
+  function dibujarClientes() {
+    const texto = $('buscar-cliente').value;
+    const lista = losClientes(texto);
+    const limite = ui.limites.clientes || DE_A;
+    $('clientes-resumen').textContent = plural(lista.length, 'cliente', 'clientes') + (texto.trim() ? ' con esa búsqueda' : '');
+    $('lista-clientes').replaceChildren(...[
+      lista.length ? h('ul', {}, lista.slice(0, limite).map(filaCliente))
+        : estado.mascotas.length ? vacio('No encontramos a nadie', 'Probá con el nombre de la mascota, el dueño o el teléfono.')
+          : vacio('Todavía no hay clientes', 'Se cargan solos al dar un turno, o con Cliente nuevo.'),
+      verMas('clientes', lista.length, limite)
+    ].filter(Boolean));
+  }
+
+  function filaCliente(cliente) {
+    const [primera] = cliente.mascotas;
+    return h('li', { class: 'preventivo cliente', 'data-fila': 'cliente-' + cliente.id, tabindex: '-1' },
+      h('div', {},
+        h('p', { class: 'turno-mascota' },
+          h('button', { type: 'button', class: 'nombre-mascota', 'data-foco': 'cliente-' + cliente.id, onclick: () => abrirHoja(pasoCliente, primera.id) },
+            h('span', { class: 'nombre-texto' }, cliente.dueno), h('span', { class: 'solo-lector' }, ', ver cliente'), icono('siguiente'))),
+        h('p', { class: 'turno-detalle' }, cliente.ejemplo ? 'Cliente de ejemplo' : cliente.telefono || 'Sin teléfono'),
+        !cliente.ejemplo && h('div', { class: 'turno-estado' }, etiquetasCliente(primera))),
+      h('div', { class: 'turno-acciones' }, cliente.mascotas.map((mascota) =>
+        botonFila(mascota.nombre, 'boton-suave' + (mascota.activa ? '' : ' mascota-inactiva'), 'mascota-' + mascota.id, mascota, () => abrirHoja(pasoPerfil, mascota.id)))));
+  }
+
+  function etiquetasCliente(mascota) {
+    return [
+      mascota.telefonoMal && etiqueta('telefono', 'Teléfono para corregir', 'urgente'),
+      pidioBaja(mascota) ? etiqueta('silencio', 'No recibe avisos', 'cancelado')
+        : faltaPermiso(mascota.telefono) && etiqueta('pregunta', 'Falta preguntarle si acepta avisos', 'proxima')
+    ].filter(Boolean);
+  }
+
+  function pasoCliente(mascotaId, volver) {
+    const mascota = mascotaDe(mascotaId);
+    const suyas = Core.mascotasDelCliente(estado, mascotaId);
+    const aqui = () => pasoCliente(mascotaId, volver);
+    const permiso = !mascota.ejemplo && (estado.permisos || []).find((p) => p.id === Core.normalizarTelefono(mascota.telefono).numero);
+    const anotar = (valor) => () => { if (anotarPermiso(mascota, valor)) aqui(); };
+    mostrarPaso({ titulo: mascota.dueno, detalle: mascota.ejemplo ? 'Cliente de ejemplo' : mascota.telefono, volver },
+      h('section', { class: 'perfil-grupo' },
+        h('h3', {}, suyas.length === 1 ? 'Su mascota' : 'Sus mascotas'),
+        h('ul', {}, suyas.map((m) => h('li', {},
+          nombreMascota(m, 'cliente-' + m.id, aqui),
+          (m.dueno !== mascota.dueno || !m.activa) && h('p', { class: 'turno-detalle' }, [m.dueno !== mascota.dueno && m.dueno, !m.activa && 'No recibe avisos'].filter(Boolean).join(' · ')))))),
+      !mascota.ejemplo && [
+        boton('Agregar mascota', 'boton-suave boton-ancho', () => pasoMascotaNueva({ dueno: mascota.dueno, telefono: mascota.telefono }, aqui)),
+        h('section', { class: 'perfil-grupo' },
+          h('h3', {}, 'Avisos por WhatsApp'),
+          h('p', { class: 'turno-detalle' }, !permiso ? 'Todavía no le preguntaron si acepta.'
+            : (permiso.estado === 'acepta' ? 'Acepta recibirlos' : permiso.origen === 'whatsapp' ? 'Pidió la baja por WhatsApp' : 'No quiere recibirlos') + ', desde el ' + conAnio(permiso.cuando) + '.'),
+          h('div', { class: 'botones-par ajustes-usuario' },
+            (!permiso || permiso.estado === 'baja') && boton(permiso ? 'Volvió a aceptar' : 'Acepta', 'boton-suave', anotar('acepta')),
+            (!permiso || permiso.estado === 'acepta') && boton('No quiere', 'boton-suave', anotar('baja')))),
+        h('div', { class: 'perfil-otras' },
+          boton('Editar datos', 'boton-texto', () => pasoEditar(mascotaId, aqui)),
+          boton('Descargar sus datos', 'boton-texto', () => descargarDatos(suyas)),
+          boton('Borrar cliente', 'boton-texto', () => pasoBorrar(mascota, suyas, aqui)))
+      ]);
+  }
+
+  function pasoMascotaNueva(datos, volver) {
+    const quien = quienNueva(datos, null);
+    const permiso = preguntaPermiso('n-permiso');
+    const listo = (resultado, texto, id) => {
+      if (!aplicar(resultado, texto)) return;
+      if (volver) volver();
+      else pasoCliente(id);
+    };
+    const guardarMascota = (evento, extra = {}) => {
+      if (evento) evento.preventDefault();
+      const leido = { ...quien.leer(), ...permiso.leer(), ...extra };
+      if (extra.mascotaId) {
+        const corregido = Core.corregirTelefono(estado, extra.mascotaId, leido.telefono);
+        const conPermiso = corregido.ok && leido.permiso ? Core.registrarPermiso(corregido.estado, leido.telefono, leido.permiso, 'mostrador', new Date()) : corregido;
+        return listo(conPermiso, 'Teléfono corregido.', extra.mascotaId);
+      }
+      const resultado = Core.crearMascota(estado, leido, new Date());
+      if (!resultado.ok && soloParecida(resultado)) {
+        return pasoParecida(resultado.parecida, leido.telefono, (cual) => guardarMascota(null, cual), () => pasoMascotaNueva(leido, volver));
+      }
+      if (!resultado.ok) {
+        permiso.fallar(resultado.errores.permiso);
+        quien.fallar(resultado.errores);
+        mostrarPrimerError(formulario);
+        return;
+      }
+      listo(resultado, 'Mascota guardada.', resultado.mascotaId);
+    };
+    const formulario = h('form', { novalidate: true, onsubmit: guardarMascota }, quien.bloque, permiso.bloque,
+      h('button', { type: 'submit', class: 'boton boton-principal boton-ancho' }, 'Guardar'));
+    const revisar = () => permiso.actualizar(quien.leer().telefono);
+    formulario.addEventListener('input', revisar);
+    mostrarPaso({ titulo: datos.dueno && volver ? 'Agregar mascota' : 'Cliente nuevo', detalle: volver && datos.dueno, volver, foco: quien.control, usa: volver ? null : [] }, formulario);
+    revisar();
+  }
+
+  function pasoEditar(mascotaId, volver) {
+    const mascota = mascotaDe(mascotaId);
+    const otras = Core.mascotasDelCliente(estado, mascotaId).length > 1;
+    const campo = (id, nombre, valor, extra = {}) => campoHoja({ id, etiqueta: nombre, type: 'text', maxlength: '60', autocapitalize: 'words', value: valor, ...extra });
+    const nombre = campo('e-nombre', 'Mascota', mascota.nombre, { maxlength: '40' });
+    const especie = campoOpciones('e-especie', 'Especie', ESPECIES, mascota.especie);
+    const dueno = campo('e-dueno', 'Dueño o dueña', mascota.dueno);
+    const telefono = campo('e-telefono', 'Teléfono', mascota.telefono, { type: 'tel', inputmode: 'tel', maxlength: '30' });
+    const guardarDatos = (evento) => {
+      evento.preventDefault();
+      const resultado = Core.editarMascota(estado, mascotaId, {
+        nombre: nombre.control.value, especie: especie.valor(), dueno: dueno.control.value, telefono: telefono.control.value
+      });
+      const errores = resultado.errores || {};
+      telefono.fallar(errores.telefono);
+      dueno.fallar(errores.dueno);
+      especie.fallar(errores.especie);
+      nombre.fallar(errores.nombre || errores.mascota);
+      if (resultado.ok && aplicar(resultado, 'Datos guardados.')) volver();
+    };
+    mostrarPaso({ titulo: 'Editar datos', volver, usa: [mascotaId] },
+      h('form', { novalidate: true, onsubmit: guardarDatos }, nombre.bloque, especie.bloque, dueno.bloque, telefono.bloque,
+        otras && h('p', { class: 'ayuda' }, 'El dueño y el teléfono cambian en todas sus mascotas.'),
+        h('button', { type: 'submit', class: 'boton boton-principal boton-ancho' }, 'Guardar')));
+  }
+
+  const losDuenos = (suyas) => [...new Set(suyas.map((m) => m.dueno))].join(' y ');
+
+  function pasoBorrar(mascota, suyas, volver) {
+    // Con el mismo teléfono puede haber más de una persona: se borran todas y hay que decirlo.
+    const duenos = losDuenos(suyas);
+    mostrarPaso({ titulo: '¿Borrar a ' + duenos + '?', detalle: suyas.map((m) => m.nombre).join(', ') + '. ' + mascota.telefono, volver },
+      h('p', {}, 'Se borran sus datos, sus mascotas, los turnos, las ventas, las vacunas y sus mensajes. No se puede deshacer.'),
+      enProduccion() && h('p', { class: 'ayuda' }, 'En las copias de seguridad siguen hasta que se renueven: como mucho, un año.'),
+      h('p', { class: 'ayuda' }, 'Si solo no quiere recibir mensajes, alcanza con anotar que no quiere avisos.'),
+      boton('Borrar todo', 'boton-urgente boton-ancho', async () => {
+        const resultado = Core.borrarCliente(estado, mascota.id);
+        if (!resultado.ok) return mostrarAviso(primerError(resultado.errores), false);
+        if (red) red.olvidar = true; // antes de cambiar: viaja junto con el borrado
+        cambiar(resultado.estado, '', false, true);
+        anterior = null; // tampoco queda en memoria
+        abridor = null;
+        cerrarHoja();
+        enfocarTitulo();
+        if (red) await sincronizar(); // recién ahí se sabe si se borraron
+        mostrarAviso(red && !red.conectada ? 'Los datos de ' + duenos + ' se borran cuando vuelva la conexión. No cierres esta pestaña.'
+          : 'Se borraron los datos de ' + duenos + '.', false);
+      }),
+      boton('Cancelar', 'boton-suave boton-ancho', volver));
+  }
+
+  // Todo lo que hay de una persona, para dárselo si lo pide.
+  async function descargarDatos(suyas) {
+    const [{ dueno, telefono }] = suyas;
+    const permiso = (estado.permisos || []).find((p) => p.id === Core.normalizarTelefono(telefono).numero);
+    const lineas = [estado.local, 'Datos de ' + losDuenos(suyas), 'Teléfono: ' + telefono,
+      'Avisos por WhatsApp: ' + (permiso ? (permiso.estado === 'acepta' ? 'acepta' : 'no acepta') + ', desde el ' + conAnio(permiso.cuando) : 'sin preguntar')];
+    for (const mascota of suyas) {
+      const { turnos, vacunas, ventas } = Core.perfil(estado, mascota.id, new Date());
+      const viejo = enProduccion() ? await pedirHistorial(mascota.id) : { turnos: [], preventivos: [] };
+      if (viejo.turnos.error) return mostrarAviso('No se pudo armar el archivo. Probá de nuevo.', false);
+      const preventivos = [...vacunas, ...ventas, ...viejo.preventivos];
+      lineas.push('', mascota.nombre + ' (' + mascota.especie + ')' + (mascota.activa ? '' : ', inactiva'), 'Turnos:',
+        ...[...turnos, ...viejo.turnos].map((t) => '  ' + conAnio(t.fecha) + ' ' + t.hora + ', ' + t.motivo + ', ' + ESTADOS[t.estado].texto.toLowerCase()
+          + ('asistio' in t ? (t.asistio ? ', vino' : ', faltó') : '') + t.notas.map((n) => '. ' + n.texto).join('')),
+        'Vacunas y antiparasitarios:',
+        ...preventivos.map((p) => '  ' + nombreProducto(p) + (p.venta ? ', ' + conAnio(p.venta) : '') + ', próxima: ' + conAnio(p.vence)));
+    }
+    const direccion = URL.createObjectURL(new Blob(['\ufeff' + lineas.join('\r\n') + '\r\n'], { type: 'text/plain;charset=utf-8' }));
+    h('a', { href: direccion, download: 'datos-' + (sinAcentos(dueno).replace(/[^a-z0-9]+/g, '-') || 'cliente') + '.txt' }).click();
+    setTimeout(() => URL.revokeObjectURL(direccion), 60000);
+    mostrarAviso('Archivo descargado.', false);
+  }
+
+  /* ---------- Reiniciar la demo ---------- */
+
   function pasoReiniciar(volver) {
-    mostrarPaso({ titulo: '¿Reiniciar la demo?', volver },
+    mostrarPaso({ titulo: '¿Reiniciar la demo?', volver, usa: [] },
       h('p', {}, 'Se borran los turnos y las ventas cargados, los teléfonos, el nombre de la veterinaria y el formulario sin guardar. No se puede deshacer.'),
       boton('Borrar y reiniciar', 'boton-urgente boton-ancho', reiniciar),
       boton('Cancelar', 'boton-suave boton-ancho', volver || cerrarHoja));
@@ -2351,9 +3260,12 @@
     } catch (error) {
       guardaBien = false;
     }
+    const { horario } = estado;
     if (red) red.deCero = true;
     anterior = null; // tampoco quedan datos viejos en memoria
     estado = Ejemplos.crear(new Date());
+    // Al programa hay que decirle cuál queda: si no viene ninguno, conserva el que tenía.
+    if (red && horario) estado = { ...estado, horario: { paso: 30, dias: Array(7).fill([['09:00', '19:00']]), feriados: [] } };
     diaCreada = hoy();
     otraVisita = false;
     ui.fecha = hoy();
@@ -2369,14 +3281,23 @@
 
   function conectar() {
     $('opciones-motivo').replaceChildren(...Core.MOTIVOS.map((motivo) => opcion('motivo', motivo, false)));
+    permisoTurno = preguntaPermiso('permiso');
+    $('campo-permiso').replaceChildren(permisoTurno.bloque);
 
     document.addEventListener('click', (evento) => {
       const boton = evento.target.closest('[data-foco]');
       ultimoTocado = boton ? boton.dataset.foco : null;
     }, true);
+    document.addEventListener('animationend', limpiarAnimacion);
+    document.addEventListener('animationcancel', limpiarAnimacion);
+    document.addEventListener('touchstart', () => {}, { passive: true }); // sin esto, el iPhone no muestra el botón hundido
     $('saltar').addEventListener('click', (evento) => { evento.preventDefault(); $('contenido').focus(); });
     $('abrir-ajustes').addEventListener('click', () => abrirHoja(pasoAjustes));
     $('registrar-venta').addEventListener('click', () => abrirHoja(pasoVenta, {}));
+    $('registrar-vacuna').addEventListener('click', () => abrirHoja(pasoVacuna, {}));
+    $('cliente-nuevo').addEventListener('click', () => abrirHoja(pasoMascotaNueva, {}));
+    $('buscar-cliente').addEventListener('input', () => { ui.limites.clientes = DE_A; dibujarClientes(); });
+    $('t-sobreturno').addEventListener('click', alternarSobreturno);
     $('dia-anterior').addEventListener('click', () => verDia(Core.sumarDias(ui.fecha, -1)));
     $('dia-siguiente').addEventListener('click', () => verDia(Core.sumarDias(ui.fecha, 1)));
     $('dia-hoy').addEventListener('click', () => verDia(hoy()));
@@ -2385,8 +3306,11 @@
     $('form-turno').addEventListener('submit', guardarTurno);
     $('form-turno').addEventListener('input', (evento) => {
       if (evento.target.id === 't-fecha') return; // lo atiende "change"
-      mostrarError(evento.target.name, '');
-      if (evento.target.id === 't-telefono') $('t-telefono-destino').textContent = destinoEscrito(evento.target.value);
+      mostrarError(evento.target.name === 'hora-libre' ? 'hora' : evento.target.name, '');
+      if (evento.target.id === 't-telefono') {
+        $('t-telefono-destino').textContent = destinoEscrito(evento.target.value);
+        revisarPermisoTurno();
+      }
       guardarBorrador();
     });
     $('form-turno').addEventListener('keydown', alApretarEnter);
@@ -2407,7 +3331,10 @@
     $('aviso-deshacer').addEventListener('click', deshacer);
     $('aviso-cerrar').addEventListener('click', ocultarAviso);
     $('hoja').addEventListener('close', alCerrarHoja);
-    $('hoja').addEventListener('click', (evento) => { if (evento.target === $('hoja')) cerrarHoja(); });
+    // Se cierra tocando afuera, pero no si se empezó adentro: seleccionar un texto y soltar afuera no es cerrar.
+    let empezoAfuera = false;
+    $('hoja').addEventListener('pointerdown', (evento) => { empezoAfuera = evento.target === $('hoja'); });
+    $('hoja').addEventListener('click', (evento) => { if (evento.target === $('hoja') && empezoAfuera) cerrarHoja(); });
 
     // Tocar "Nuevo turno" estando ahí vuelve a poner el foco en el primer campo.
     document.querySelector('.nav a[data-vista="nuevo"]').addEventListener('click', () => {
@@ -2416,6 +3343,7 @@
     window.addEventListener('hashchange', alCambiarHash);
     window.addEventListener('scroll', sacarAire, { passive: true });
     if (!red) window.addEventListener('storage', alCambiarOtraPestana);
+    window.addEventListener('beforeunload', (evento) => { if (red && !red.conectada && faltaGuardar()) evento.preventDefault(); });
 
     // La hora y el día avanzan aunque la página quede abierta en el mostrador.
     const actualizar = () => {
@@ -2433,7 +3361,7 @@
         ui.recien = null;
         ui.centrar = null;
         dibujar();
-      } else if (!$('hoja').open) {
+      } else if (!$('hoja').open && ['agenda', 'nuevo'].includes(ui.vista)) {
         conservarFoco(dibujarAgenda);
       }
     };
@@ -2456,6 +3384,9 @@
       if (!await abrirDesdeElPrograma()) iniciarEstado();
     } catch (error) {
       const recienAparece = $('conexion').hidden;
+      $('conexion-texto').textContent = error.reabrir ? 'El programa se actualizó. Cerrá su ventana y volvé a abrirlo: tus datos están guardados.'
+        : EN_INTERNET ? 'Revisá la conexión a internet. Tus datos están guardados.'
+          : 'Fijate que la ventana del programa Mascota al día siga abierta en esta notebook. Tus datos están guardados ahí.';
       $('conexion').hidden = false;
       $('conexion-reintentar').disabled = false;
       if (recienAparece) $('conexion-titulo').focus();

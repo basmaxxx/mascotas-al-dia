@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<title>Entrar · Mascota al día</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0a4a55">
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="css/estilos.css">
+</head>
+<body>
+<main class="entrar">
+  <p class="entrar-marca">
+    <svg class="marca-icono" viewBox="0 0 32 32" aria-hidden="true">
+      <g fill="currentColor">
+        <ellipse cx="6.6" cy="14" rx="2.9" ry="3.9" transform="rotate(-22 6.6 14)"/>
+        <ellipse cx="12.4" cy="7.6" rx="3" ry="4.2" transform="rotate(-8 12.4 7.6)"/>
+        <ellipse cx="19.6" cy="7.6" rx="3" ry="4.2" transform="rotate(8 19.6 7.6)"/>
+        <ellipse cx="25.4" cy="14" rx="2.9" ry="3.9" transform="rotate(22 25.4 14)"/>
+        <path d="M16 14.2c4.6 0 8.8 5 8.8 9.3 0 3-2.2 4.9-4.9 4.9-1.5 0-2.5-.5-3.9-.5s-2.4.5-3.9.5c-2.7 0-4.9-1.9-4.9-4.9 0-4.3 4.2-9.3 8.8-9.3z"/>
+      </g>
+      <path class="marca-tilde" d="M12.3 22.2l2.7 2.6 4.9-5.2" fill="none" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    Mascota al día
+  </p>
+  <form id="form-entrar" method="post" novalidate>
+    <h1>Entrar</h1>
+    <div class="campo">
+      <label for="usuario">Usuario</label>
+      <input id="usuario" name="username" type="text" maxlength="40" autocomplete="username" autocapitalize="none" spellcheck="false" enterkeyhint="next" aria-describedby="entrar-error" autofocus>
+    </div>
+    <div class="campo">
+      <label for="clave">Contraseña</label>
+      <input id="clave" name="password" type="password" maxlength="200" autocomplete="current-password" enterkeyhint="go" aria-describedby="entrar-error">
+    </div>
+    <p class="error" id="entrar-error" role="alert" hidden></p>
+    <button type="submit" class="boton boton-principal boton-ancho" id="entrar">Entrar</button>
+  </form>
+  <p class="ayuda">¿Olvidaste la contraseña? La cambia quien instaló el programa.</p>
+  <noscript><p class="ayuda">Para entrar, activá JavaScript en el navegador.</p></noscript>
+</main>
+<script src="js/entrar.js"></script>
+</body>
+</html>

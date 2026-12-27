@@ -1,5 +1,7 @@
 # Plan de la demo
 
+> Este documento cuenta la demo tal como se fue armando. Lo que cambió al preparar la versión de producción está al final, en "Producción", y vale por sobre lo anterior.
+
 ## Objetivo
 
 Que un veterinario vea la demo 3 a 5 minutos en el mostrador y acepte una segunda reunión.
@@ -131,6 +133,8 @@ Interior: `0351 15 555-1234` da `5493515551234`. Un número con `+` y otro país
 Blanco dominante, petróleo profundo `#0a4a55` como color de soporte y coral `#e8503a` solo para lo urgente o la acción principal pendiente. Tipografía Schibsted Grotesk (Google Fonts) con alternativa del sistema. Siempre en claro, aunque el equipo esté en modo oscuro: el estilo clínico es parte de la presentación.
 Celular: navegación inferior, una columna. Notebook: navegación lateral y formulario junto a la agenda.
 Objetivos táctiles de 44 px, campos de 16 px, foco visible, nada menor a 13 px, sin desplazamiento horizontal a 360 px, `prefers-reduced-motion`. Sin emojis como íconos, sin sombras pesadas, sin degradados. El estado nunca se comunica solo con color.
+
+Transiciones: las de transitions.dev, cerca de un 40 % más lentas. Los tiempos están juntos al principio de `css/estilos.css`. Lo que llega solo y no cambió no se anima.
 
 ## Cambios al contrato después de la auditoría
 
@@ -277,3 +281,75 @@ estado del envío: 'espera'|'enviando'|'aceptado'|'entregado'|'leido'|'fallido'|
 ## Auditoría
 
 Dos auditores que no escribieron el código, solo lectura: uno de lógica, privacidad y cumplimiento del plan; otro de experiencia, accesibilidad y celular. Cada hallazgo lleva archivo, línea, cómo reproducirlo y gravedad. Se corrigen los importantes y se vuelve a verificar.
+
+## Producción
+
+Lo decidido y lo que falta está en [PRODUCCION.md](PRODUCCION.md); cómo se instala, en [INSTALACION.md](INSTALACION.md).
+
+### Demo y producción
+
+`USO` en `.env` elige entre `demo` (por defecto) y `produccion`. Cada una tiene su base: `datos/demo.db` y `datos/veterinaria.db`. Una base de una no se abre con la otra.
+
+| | Demo | Producción |
+|---|---|---|
+| Datos iniciales | Mascotas de ejemplo, renovadas cada día | Vacía |
+| Reiniciar y teléfono de prueba | Sí | No existen |
+| Usuario y contraseña | No | Sí |
+| Permiso del cliente | No se pide | Obligatorio para que un aviso salga solo |
+| Copias de seguridad | No | Una por día |
+
+### Archivos sumados
+
+| Archivo | Qué hace |
+|---|---|
+| `servidor/base.js` | SQLite: tablas, migraciones numeradas, archivado. Si algo no se puede leer, frena |
+| `servidor/copias.js` | Copia diaria, copia externa cifrada, probar y restaurar |
+| `servidor/acceso.js`, `servidor/usuarios.js` | Contraseñas, sesiones, límite de intentos; alta desde la consola |
+| `entrar.html`, `js/entrar.js` | Pantalla para entrar |
+| `tests/reglas.test.js`, `tests/produccion.test.js` | Pruebas de todo lo anterior |
+| `tests/pantallas.test.js`, `tests/apoyo/pantalla.js` | Ejecutan `js/app.js` sin navegador contra un programa en memoria: varias pantallas a la vez, cortes y choques |
+
+### Datos nuevos en el estado
+
+La versión sigue en 1 y los campos son opcionales, para poder leer lo ya guardado.
+
+```js
+permisos: [{ id: '5491155551234', estado: 'acepta'|'baja', cuando: 'AAAA-MM-DD', origen: 'mostrador'|'whatsapp' }],
+horario: { paso: 30, dias: [[['09:00','13:00'],['16:00','20:00']], … 7 desde el domingo], feriados: ['AAAA-MM-DD'] },
+// en un turno: sobreturno: true · asistio: true | false
+```
+
+Sin `horario`, se atiende todos los días de 9 a 19. Un sobreturno no ocupa el horario de nadie.
+
+### Reglas
+
+- Una baja frena todo lo que sale solo y también el botón, hasta que alguien anote que volvió a aceptar. Vale para el teléfono, no para la mascota.
+- Las vacunas también se avisan solas, una semana antes de la fecha.
+- Si existe la misma mascota con otro teléfono, no se duplica: se pregunta si es la misma.
+- Borrar un cliente borra sus mascotas, turnos, ventas, vacunas, envíos y mensajes. No se puede deshacer. En las copias siguen hasta que se renuevan.
+- Si dos pantallas chocan, se descarta solo lo que choca y se dice qué fue.
+- Una venta o vacuna descartada a mano no vuelve a valer aunque se borre la siguiente.
+- Restaurar una copia conserva los usuarios de hoy y cierra todas las sesiones.
+- Producción no empieza de cero si falta la base y hay copias.
+- Lo de hace más de 400 días se archiva: no viaja con la agenda y se ve desde el perfil.
+
+### API
+
+Reemplaza a la de "API local". Con `USO=produccion`, todo salvo entrar y `/salud` responde 401 sin sesión.
+
+```
+GET  /api/estado            → { rev, estado, envio, programa } ; admite If-None-Match (304)
+POST /api/cambios           { rev, cambios, olvidar? } → 200 { rev } | 409 { …lo actual } | 400 { error }
+POST /api/visto             { id }   // saca un mensaje o una novedad de la lista
+GET  /api/historial?mascota=m1 → { turnos, preventivos }   // lo archivado
+POST /api/entrar            { usuario, clave }
+POST /api/salir
+POST /api/clave             { actual, nueva }
+GET  /salud                 → 200 | 503
+
+programa  = { uso, usuario, copia: { problema, afuera } | null }
+novedades = [{ id, tipo, cuando, item: 'turno:t14' | null, de }]
+tipo: 'cancelo'|'cambiar'|'pregunta'|'respondio'|'baja'|'no_salio'|'dudoso'|'perdido'
+```
+
+`cambios` es lo que devuelve `Core.diferencias(anterior, nuevo)`: solo lo que cambió. El programa lo aplica con `Core.aplicarCambios` y vuelve a validar.

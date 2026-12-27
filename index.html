@@ -6,9 +6,6 @@
 <meta name="claude:search" content="Demo de un sistema de turnos y recordatorios para veterinarias. La recepción ve la agenda del día, carga un turno en pocos segundos, abre WhatsApp con el recordatorio ya escrito y anota la respuesta del cliente. También registra ventas de antiparasitarios, muestra cuándo avisar, las vacunas vencidas o por vencer y el perfil de cada mascota. Diseño clínico en blanco y petróleo, para celular y notebook, con datos de ejemplo.">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <meta name="theme-color" content="#0a4a55">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&amp;display=swap">
 <link rel="stylesheet" href="css/estilos.css">
 </head>
 <body>
@@ -71,10 +68,16 @@
       <a href="#agenda" data-vista="agenda">
         <svg class="icono" aria-hidden="true"><use href="#i-agenda"/></svg>
         <span>Agenda</span>
+        <b class="globo-nav" id="globo-agenda" hidden></b>
       </a>
       <a href="#nuevo" data-vista="nuevo">
         <svg class="icono" aria-hidden="true"><use href="#i-nuevo"/></svg>
-        <span>Nuevo turno</span>
+        <span class="solo-celular">Turno</span>
+        <span class="solo-notebook">Nuevo turno</span>
+      </a>
+      <a href="#clientes" data-vista="clientes">
+        <svg class="icono" aria-hidden="true"><use href="#i-persona"/></svg>
+        <span>Clientes</span>
       </a>
       <a href="#vacunas" data-vista="vacunas">
         <svg class="icono" aria-hidden="true"><use href="#i-vacuna"/></svg>
@@ -94,7 +97,7 @@
 
     <section class="conexion" id="conexion" aria-labelledby="conexion-titulo" hidden>
       <h1 id="conexion-titulo" tabindex="-1">No pudimos abrir la agenda</h1>
-      <p>Fijate que la ventana del programa Mascota al día siga abierta en esta notebook. Tus datos están guardados ahí.</p>
+      <p id="conexion-texto"></p>
       <button type="button" class="boton boton-principal" id="conexion-reintentar">Reintentar</button>
     </section>
 
@@ -153,8 +156,10 @@
         </div>
 
         <fieldset class="campo" aria-describedby="err-hora">
-          <legend>Horarios libres</legend>
+          <legend id="titulo-horas">Horarios libres</legend>
           <div class="opciones opciones-hora" id="opciones-hora"></div>
+          <input id="t-hora" name="hora-libre" type="time" aria-labelledby="titulo-horas" hidden>
+          <button type="button" class="boton-texto alternar" id="t-sobreturno">Sobreturno o urgencia</button>
           <p class="error" id="err-hora" hidden></p>
         </fieldset>
 
@@ -177,6 +182,8 @@
           </div>
         </div>
 
+        <div id="campo-permiso"></div>
+
         <fieldset class="campo" aria-describedby="err-motivo">
           <legend>Motivo</legend>
           <div class="opciones" id="opciones-motivo"></div>
@@ -189,8 +196,26 @@
       </form>
     </section>
 
+    <section class="vista vista-lista" id="vista-clientes" aria-labelledby="titulo-clientes">
+      <div class="lista-cabecera">
+        <div>
+          <h1 id="titulo-clientes" tabindex="-1">Clientes</h1>
+          <p class="dia-resumen" id="clientes-resumen" role="status"></p>
+        </div>
+        <button type="button" class="boton boton-principal" id="cliente-nuevo" data-foco="cliente-nuevo">Cliente nuevo</button>
+      </div>
+      <div class="campo buscador">
+        <label for="buscar-cliente">Buscar</label>
+        <input id="buscar-cliente" type="search" maxlength="60" autocomplete="off" enterkeyhint="search" placeholder="Mascota, dueño o teléfono">
+      </div>
+      <div id="lista-clientes"></div>
+    </section>
+
     <section class="vista vista-lista" id="vista-vacunas" aria-labelledby="titulo-vacunas">
-      <h1 id="titulo-vacunas" tabindex="-1">Vacunas</h1>
+      <div class="lista-cabecera">
+        <h1 id="titulo-vacunas" tabindex="-1">Vacunas</h1>
+        <button type="button" class="boton boton-principal" id="registrar-vacuna" data-foco="registrar-vacuna">Registrar vacuna</button>
+      </div>
       <div id="lista-vacunas"></div>
     </section>
 

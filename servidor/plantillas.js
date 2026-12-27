@@ -5,11 +5,12 @@
  */
 'use strict';
 
-const path = require('node:path');
 const Core = require('../js/core.js');
-const { crearCliente, leerConfig, leerArchivoEnv } = require('./meta.js');
+const { crearCliente, leerConfig, leerArchivoEnv, carpetaDeInstalacion } = require('./meta.js');
 
 const IDIOMA = 'es_AR';
+// WhatsApp exige decir cómo dejar de recibir avisos. "BAJA" la atiende envios.js.
+const PIE = 'Respondé BAJA para no recibir más avisos.';
 
 const PLANTILLAS = {
   turno: {
@@ -18,8 +19,9 @@ const PLANTILLAS = {
     ejemplo: ['Ana', 'Veterinaria Ejemplo', 'Tango', 'martes 12 de mayo', '10:30', 'control'],
     botones: ['Confirmo', 'Cambiar horario', 'Cancelar'],
   },
+  // La misma para antiparasitarios y vacunas: solo cambian los datos.
   preventivo: {
-    nombre: 'recordatorio_antiparasitario',
+    nombre: 'recordatorio_preventivo',
     texto: 'Hola, {{1}}. Te escribimos de {{2}}. Según nuestra agenda, la fecha para {{3}} de {{4}} es el {{5}}. '
       + 'Cualquier duda, respondé este mensaje.',
     ejemplo: ['Ana', 'Veterinaria Ejemplo', 'la pipeta', 'Tango', '12 de mayo'],
@@ -31,8 +33,8 @@ const minuscula = (texto) => texto.charAt(0).toLowerCase() + texto.slice(1);
 
 // Los datos de un turno o una venta, en el orden de los {{n}} de su plantilla.
 function mensajeDe(estado, tipo, id) {
-  const item = estado[tipo === 'turno' ? 'turnos' : 'preventivos'].find((x) => x.id === id);
-  const mascota = estado.mascotas.find((m) => m.id === item.mascotaId);
+  const item = Core.buscar(estado[tipo === 'turno' ? 'turnos' : 'preventivos'], id);
+  const mascota = Core.buscar(estado.mascotas, item.mascotaId);
   const comunes = [Core.nombreDeSaludo(mascota.dueno), estado.local];
   return {
     plantilla: PLANTILLAS[tipo].nombre,
@@ -50,6 +52,7 @@ function definicion({ nombre, texto, ejemplo, botones }) {
     category: 'UTILITY',
     components: [
       { type: 'BODY', text: texto, example: { body_text: [ejemplo] } },
+      { type: 'FOOTER', text: PIE },
       { type: 'BUTTONS', buttons: botones.map((text) => ({ type: 'QUICK_REPLY', text })) },
     ],
   };
@@ -97,6 +100,6 @@ async function ejecutar(accion, { config, base, fetch, escribir }) {
 module.exports = { PLANTILLAS, IDIOMA, mensajeDe, definicion, ejecutar };
 
 if (require.main === module) {
-  const config = leerConfig(leerArchivoEnv(path.join(__dirname, '..')));
+  const config = leerConfig(leerArchivoEnv(carpetaDeInstalacion()));
   ejecutar(process.argv[2], { config, escribir: console.log }).then((bien) => { process.exitCode = bien ? 0 : 1; });
 }

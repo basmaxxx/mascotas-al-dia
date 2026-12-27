@@ -1,5 +1,13 @@
 /* Mascota al día. Blanco, petróleo como soporte y coral solo para lo urgente. */
 
+/* Schibsted Grotesk, licencia OFL (ver tipografia-licencia.txt). Va con el proyecto: no se le pide nada a otro sitio. */
+@font-face {
+  font-family: "Schibsted Grotesk";
+  src: url("schibsted-grotesk.woff2") format("woff2");
+  font-weight: 400 900;
+  font-display: swap;
+}
+
 /* ---------- Colores ---------- */
 
 :root {
@@ -24,6 +32,54 @@
   --aviso: #0c2328;
   --en-aviso: #ffffff;
   --velo: rgb(6 28 33 / .55);
+}
+
+/* ---------- Movimiento ---------- */
+
+/*
+ * Nombres y curvas de transitions.dev, con tiempos cerca de un 40 % más largos que los de fábrica
+ * (entre paréntesis). Para acelerar o frenar algo, se cambia solo acá: app.js lee estos mismos valores.
+ */
+:root {
+  --ease-smooth-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-bounce: cubic-bezier(0.34, 1.36, 0.64, 1);
+  --sheet-open-dur: 560ms;      /* hoja en celular (400) */
+  --sheet-close-dur: 350ms;     /* (250) */
+  --modal-open-dur: 350ms;      /* hoja en notebook (250) */
+  --modal-close-dur: 220ms;     /* (150) */
+  --modal-scale: 0.96;
+  --toast-open: 490ms;          /* aviso con Deshacer (350) */
+  --toast-close: 350ms;         /* (250) */
+  --toast-distance: 16px;
+  --toast-blur: 2px;
+  --toast-scale: 0.97;
+  --tabs-dur: 350ms;            /* Hoy / Mañana (250) */
+  --page-slide-dur: 350ms;      /* secciones, días y pasos de la hoja (250) */
+  --page-slide-distance: 12px;
+  --text-swap-dur: 420ms;       /* estado de un turno y contadores (150 de salida + 150 de entrada) */
+  --text-swap-translate-y: 4px;
+  --text-swap-blur: 2px;
+  --badge-pop-dur: 700ms;       /* contador de la navegación (500) */
+  --rows-enter: 420ms;          /* fila recién guardada (250) */
+  --rows-flash-dur: 1700ms;     /* (1200) */
+  --rows-distance: 8px;
+  --shake-dur-a: 110ms;         /* campo con error (80) */
+  --shake-dur-b: 82ms;          /* (60) */
+  --shake-distance: 6px;
+  --shake-overshoot: 4px;
+  --revert-dur: 390ms;          /* texto del error (280) */
+  --press-hover-in: 170ms;      /* botones (120) */
+  --press-hover-out: 280ms;     /* (200) */
+  --press-dur: 110ms;           /* (80) */
+  --press-release: 210ms;       /* (150) */
+  --press-scale: 0.97;
+  --press-icon-scale: 0.95;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --sheet-open-dur: 0ms; --sheet-close-dur: 0ms; --modal-open-dur: 0ms; --modal-close-dur: 0ms;
+    --text-swap-dur: 0ms; --rows-enter: 0ms; --rows-flash-dur: 0ms;
+  }
 }
 
 /* ---------- Base ---------- */
@@ -127,7 +183,7 @@ button { cursor: pointer; }
   inset: auto 0 0;
   z-index: 10;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   background: var(--banda);
   color: var(--en-banda-2);
 }
@@ -178,6 +234,7 @@ main { padding: 16px 16px 96px; }
 .vista { display: none; }
 body[data-vista="agenda"] .vista-agenda,
 body[data-vista="nuevo"] .vista-nuevo,
+body[data-vista="clientes"] #vista-clientes,
 body[data-vista="vacunas"] #vista-vacunas,
 body[data-vista="pipetas"] #vista-pipetas { display: block; }
 
@@ -296,6 +353,14 @@ p.nota-dia { padding: 12px 14px; }
 .mensajes h2 { font-size: 19px; }
 .mensajes li { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--linea); }
 .mensajes .boton { flex: none; }
+.mensaje-acciones { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.asistencia { display: flex; gap: 8px; }
+.asistencia .boton { flex: 1; }
+.mensaje-acciones .boton-texto:first-child { margin-left: -13px; }
+@media (max-width: 639px) {
+  .mensajes li:has(.mensaje-acciones) { display: grid; gap: 8px; }
+  .mensaje-acciones { justify-content: flex-start; }
+}
 .mensaje-de { color: var(--tinta-2); font-size: 15px; }
 .mensaje-de strong { color: var(--tinta); white-space: nowrap; }
 .mensaje-texto { overflow-wrap: anywhere; white-space: pre-line; }
@@ -306,6 +371,7 @@ p.nota-dia { padding: 12px 14px; }
 .dia-controles { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 
 .segmentos {
+  position: relative;
   flex: 1;
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -314,8 +380,19 @@ p.nota-dia { padding: 12px 14px; }
   border-radius: 8px;
   overflow: hidden;
 }
-.segmentos button { min-height: 44px; padding: 0 16px; border: 0; background: var(--fondo); color: var(--petroleo); font-weight: 600; }
-.segmentos button[aria-pressed="true"] { background: var(--petroleo); color: var(--en-petroleo); }
+/* La pastilla se corre entre los dos días; en cualquier otro, se desvanece. */
+.segmentos::before {
+  content: "";
+  position: absolute;
+  inset: 0 50% 0 0;
+  background: var(--petroleo);
+  opacity: 0;
+  transition: translate var(--tabs-dur) var(--ease-smooth-out), opacity var(--tabs-dur) var(--ease-smooth-out);
+}
+.segmentos[data-dia="hoy"]::before { opacity: 1; }
+.segmentos[data-dia="manana"]::before { opacity: 1; translate: 100% 0; }
+.segmentos button { position: relative; min-height: 44px; padding: 0 16px; border: 0; background: none; color: var(--petroleo); font-weight: 600; transition: color var(--tabs-dur) var(--ease-smooth-out); }
+.segmentos button[aria-pressed="true"] { color: var(--en-petroleo); }
 .segmentos button:focus-visible { outline-offset: -5px; }
 .segmentos button[aria-pressed="true"]:focus-visible { outline-color: var(--en-petroleo); }
 
@@ -424,6 +501,22 @@ p.nota-dia { padding: 12px 14px; }
 .perfil-otras .boton-texto { color: var(--tinta-2); font-size: 15px; font-weight: 500; }
 .dato-titulo { font-weight: 600; overflow-wrap: anywhere; }
 
+.registro-corregir { margin-left: -11px; color: var(--tinta-2); font-size: 15px; font-weight: 500; }
+.ajustes-usuario { margin-top: 10px; }
+
+/* ---------- Clientes ---------- */
+
+.buscador { margin: 18px 0 8px; }
+.mascota-inactiva { color: var(--tinta-2); text-decoration: line-through; }
+
+/* ---------- Días y horarios ---------- */
+
+.horario { display: grid; gap: 14px; }
+.horario > .boton-texto { justify-self: start; margin: -6px 0 -6px -11px; text-align: left; }
+.horario-dia { display: grid; gap: 6px; padding-top: 12px; border-top: 1px solid var(--linea); }
+.horario-horas { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; }
+.feriados li { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--linea); }
+
 /* ---------- Registrar venta ---------- */
 
 .mascota-buscar, .mascota-nueva { display: grid; gap: 10px; }
@@ -466,7 +559,7 @@ p.nota-dia { padding: 12px 14px; }
 label, legend { font-weight: 600; }
 .campo > label, legend { display: block; margin-bottom: 6px; padding: 0; }
 
-input[type="text"], input[type="tel"], input[type="date"], textarea {
+input:not([type="radio"]), textarea {
   width: 100%;
   min-height: 48px;
   padding: 10px 12px;
@@ -477,7 +570,7 @@ input[type="text"], input[type="tel"], input[type="date"], textarea {
 }
 textarea { resize: vertical; }
 input::placeholder { color: var(--tinta-2); opacity: .85; }
-input[type="text"]:focus, input[type="tel"]:focus, input[type="date"]:focus, textarea:focus {
+input:not([type="radio"]):focus, textarea:focus {
   outline: 2px solid var(--petroleo);
   outline-offset: 0;
   border-color: var(--petroleo);
@@ -492,6 +585,10 @@ input[aria-invalid="true"] { border-color: var(--coral-texto); background: var(-
 
 .fecha-linea { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; }
 .fecha-linea .boton-suave { padding-inline: 10px; }
+
+.campo-con-sugeridas { display: grid; gap: 10px; }
+.campo-con-sugeridas .ayuda { margin: 0; }
+.alternar { margin: 4px 0 -6px -11px; }
 
 .opciones { display: flex; flex-wrap: wrap; gap: 8px; }
 .opciones-hora { display: grid; grid-template-columns: repeat(auto-fill, minmax(70px, 1fr)); }
@@ -528,6 +625,10 @@ input[aria-invalid="true"] { border-color: var(--coral-texto); background: var(-
 /* ---------- Hoja ---------- */
 
 .hoja {
+  /* Fija también mientras se cierra: ahí el navegador ya no la trata como modal. */
+  position: fixed;
+  inset: 0;
+  z-index: 30;
   width: 100%;
   max-width: 100%;
   /* Arriba queda lugar para el aviso, sin tapar el título ni la X. */
@@ -539,13 +640,32 @@ input[aria-invalid="true"] { border-color: var(--coral-texto); background: var(-
   border-radius: 16px 16px 0 0;
   background: var(--fondo);
   color: var(--tinta);
-  overflow-y: auto;
+  overflow: hidden auto;
   overscroll-behavior: contain;
   scroll-padding-top: 96px;
+  /* Cerrada. En reposo va "none" y no 0: con un valor puesto, el aviso de adentro dejaría de ser fijo. */
+  translate: 0 100%;
+  pointer-events: none;
+  transition: translate var(--sheet-close-dur) var(--ease-smooth-out), scale var(--modal-close-dur) var(--ease-smooth-out),
+    opacity var(--modal-close-dur) var(--ease-smooth-out), display var(--sheet-close-dur), overlay var(--sheet-close-dur);
+  transition-behavior: allow-discrete;
 }
-.hoja::backdrop { background: var(--velo); }
-.hoja[open] { animation: aparecer .16s ease-out; }
-@keyframes aparecer { from { opacity: 0; } }
+.hoja[open] {
+  translate: none;
+  pointer-events: auto;
+  transition-duration: var(--sheet-open-dur), var(--modal-open-dur), var(--modal-open-dur), var(--sheet-open-dur), var(--sheet-open-dur);
+}
+.hoja::backdrop {
+  background: var(--velo);
+  opacity: 0;
+  transition: opacity var(--sheet-close-dur) var(--ease-smooth-out), display var(--sheet-close-dur), overlay var(--sheet-close-dur);
+  transition-behavior: allow-discrete;
+}
+.hoja[open]::backdrop { opacity: 1; transition-duration: var(--sheet-open-dur); }
+@starting-style {
+  .hoja[open] { translate: 0 100%; }
+  .hoja[open]::backdrop { opacity: 0; }
+}
 
 .hoja-cuerpo { display: grid; gap: 14px; padding: 0 16px 24px; }
 .hoja-cabecera { position: sticky; top: 0; z-index: 1; display: flex; align-items: flex-start; gap: 4px; padding: 16px 0 8px; background: var(--fondo); }
@@ -612,6 +732,16 @@ input[aria-invalid="true"] { border-color: var(--coral-texto); background: var(-
 
 .candidato { display: grid; gap: 10px; padding: 14px 0; border-top: 1px solid var(--linea); }
 .candidato .boton { position: relative; }
+
+/* ---------- Entrar ---------- */
+
+.entrar { display: grid; align-content: center; justify-items: center; gap: 24px; min-height: 100dvh; padding: 24px 16px; background: var(--suave); }
+.entrar-marca { display: flex; align-items: center; gap: 12px; color: var(--petroleo); font-size: 21px; font-weight: 700; }
+.entrar-marca .marca-tilde { stroke: var(--suave); }
+.entrar form { display: grid; gap: 18px; width: 100%; max-width: 380px; padding: 24px 20px; border-radius: 16px; background: var(--fondo); }
+.entrar h1 { font-size: 28px; }
+.entrar .ayuda { max-width: 380px; margin: 0; text-align: center; }
+
 .reiniciar { display: grid; gap: 10px; margin-top: 8px; padding-top: 18px; border-top: 1px solid var(--linea); }
 
 /* ---------- Aviso con "Deshacer" ---------- */
@@ -638,8 +768,78 @@ input[aria-invalid="true"] { border-color: var(--coral-texto); background: var(-
 .aviso button { min-height: 44px; padding: 0 8px; border: 0; border-radius: 8px; background: none; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 .aviso .aviso-cerrar { display: grid; place-items: center; width: 44px; padding: 0; }
 .aviso :focus-visible { outline-color: currentColor; outline-offset: -4px; }
-/* Dentro de la hoja va arriba, para no tapar los botones. */
-.hoja .aviso { top: 12px; bottom: auto; }
+/* Dentro de la hoja va arriba, para no tapar los botones, y entra desde ahí. */
+.hoja .aviso { top: 12px; bottom: auto; --toast-distance: -16px; }
+
+.aviso {
+  transition: opacity var(--toast-open) var(--ease-smooth-out) 60ms, translate var(--toast-open) var(--ease-smooth-out) 60ms,
+    scale var(--toast-open) var(--ease-smooth-out) 60ms, filter var(--toast-open) var(--ease-smooth-out) 60ms, display var(--toast-open);
+  transition-behavior: allow-discrete;
+}
+/* Mientras la hoja sube, el aviso espera: hasta que termina se ubicaría respecto de ella. */
+.aviso[hidden], .hoja.abriendo .aviso {
+  opacity: 0;
+  translate: 0 var(--toast-distance);
+  scale: var(--toast-scale);
+  filter: blur(var(--toast-blur));
+  pointer-events: none;
+}
+.aviso[hidden] { transition-duration: var(--toast-close); transition-delay: 0s; }
+@starting-style {
+  .aviso:not([hidden]) { opacity: 0; translate: 0 var(--toast-distance); scale: var(--toast-scale); filter: blur(var(--toast-blur)); }
+}
+
+/* ---------- Transiciones ---------- */
+
+/* Botones: se hunden apenas al tocarlos y vuelven un poco más despacio. */
+.boton, .boton-suave, .boton-texto, .boton-icono, .barra-ajustes, .libre, .respuesta, .respuesta-chica, .resultado, .opcion span, .pendientes, .nav a {
+  transition: scale var(--press-release) var(--ease-smooth-out), background-color var(--press-hover-out) ease,
+    color var(--press-hover-out) ease, border-color var(--press-hover-out) ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .boton:hover, .boton-suave:hover, .boton-icono:hover, .barra-ajustes:hover, .libre:hover, .respuesta:hover, .respuesta-chica:hover, .resultado:hover, .opcion:hover span {
+    transition-duration: var(--press-release), var(--press-hover-in), var(--press-hover-in), var(--press-hover-in);
+  }
+}
+.boton:active, .boton-suave:active, .boton-texto:active, .libre:active, .respuesta:active, .opcion:active span, .pendientes:active {
+  scale: var(--press-scale);
+  transition-duration: var(--press-dur), var(--press-hover-in), var(--press-hover-in), var(--press-hover-in);
+}
+.boton-icono:active { scale: var(--press-icon-scale); transition-duration: var(--press-dur), var(--press-hover-in); }
+.boton:disabled { scale: none; }
+
+input, textarea { transition: border-color var(--press-hover-out) ease-out, background-color var(--press-hover-out) ease-out; }
+
+/* Secciones, días y pasos: lo nuevo entra desde el lado hacia el que se avanza. */
+@keyframes entrar { from { opacity: 0; translate: var(--desde, var(--page-slide-distance)) 0; } }
+.vista { animation: entrar var(--page-slide-dur) var(--ease-smooth-out); }
+body[data-sentido="atras"] .vista { --desde: calc(var(--page-slide-distance) * -1); }
+.entra-adelante { animation: entrar var(--page-slide-dur) var(--ease-smooth-out); --desde: var(--page-slide-distance); }
+.entra-atras { animation: entrar var(--page-slide-dur) var(--ease-smooth-out); --desde: calc(var(--page-slide-distance) * -1); }
+
+/* Lo que aparece dentro de una pantalla. */
+@keyframes asomar { from { opacity: 0; translate: 0 var(--text-swap-translate-y); filter: blur(var(--text-swap-blur)); } }
+.error:not([hidden]) { animation: asomar var(--revert-dur) ease-out; }
+.lo-enviaste:not([hidden]) { animation: asomar var(--rows-enter) var(--ease-smooth-out); }
+.cambia { animation: asomar var(--text-swap-dur) ease-in-out backwards; }
+
+@keyframes brotar { from { scale: 0; opacity: 0; } }
+.globo-nav:not([hidden]) { animation: brotar var(--badge-pop-dur) var(--ease-bounce); }
+
+/* La fila recién guardada entra y destella una vez. */
+.fila-entra { animation: fila-entrar var(--rows-enter) var(--ease-smooth-out) backwards, fila-destello var(--rows-flash-dur) ease-out backwards; }
+@keyframes fila-entrar { from { opacity: 0; translate: 0 calc(var(--rows-distance) * -1); } }
+@keyframes fila-destello { from { background-color: var(--globo); } }
+
+/* Los cortes son la suma de los tramos A, A, B, B sobre el total. */
+.sacudida { animation: sacudir calc(var(--shake-dur-a) * 2 + var(--shake-dur-b) * 2) linear; }
+@keyframes sacudir {
+  0% { translate: 0; animation-timing-function: var(--ease-smooth-out); }
+  28.65% { translate: var(--shake-distance); animation-timing-function: var(--ease-smooth-out); }
+  57.29% { translate: calc(var(--shake-distance) * -1); animation-timing-function: var(--ease-smooth-out); }
+  78.65% { translate: var(--shake-overshoot); animation-timing-function: var(--ease-smooth-out); }
+  100% { translate: 0; }
+}
 
 /* En celular, los botones de texto se alinean con lo que tienen arriba. */
 @media (max-width: 639px) {
@@ -664,6 +864,14 @@ input[aria-invalid="true"] { border-color: var(--coral-texto); background: var(-
   .preventivo .turno-acciones { flex-direction: row; gap: 8px; }
 
   .hoja { width: 480px; max-height: calc(100vh - 168px); max-height: calc(100dvh - 168px); margin: auto; border-radius: 16px; }
+  /* Centrada, crece desde el medio en lugar de subir desde el borde. */
+  .hoja { translate: none; scale: var(--modal-scale); opacity: 0; transition-duration: var(--modal-close-dur); }
+  .hoja[open] { scale: none; opacity: 1; transition-duration: var(--modal-open-dur); }
+  .hoja::backdrop { transition-duration: var(--modal-close-dur); }
+  .hoja[open]::backdrop { transition-duration: var(--modal-open-dur); }
+  @starting-style {
+    .hoja[open] { translate: none; scale: var(--modal-scale); opacity: 0; }
+  }
   .hoja-cuerpo { padding: 0 24px 28px; }
   .hoja-pie { margin: 0 -24px -28px; padding: 14px 24px 28px; }
   .lista-cabecera { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
@@ -742,7 +950,8 @@ input[aria-invalid="true"] { border-color: var(--coral-texto); background: var(-
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation: none !important; transition: none !important; }
+  *, *::before, *::after, ::backdrop { animation: none !important; transition: none !important; }
+  .boton:active, .boton-suave:active, .boton-texto:active, .boton-icono:active, .libre:active, .respuesta:active, .opcion:active span, .pendientes:active { scale: none; }
 }
 
 /* Notebook: que la fecha completa entre junto al ícono del calendario. */

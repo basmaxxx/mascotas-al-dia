@@ -48,7 +48,7 @@ node servidor/plantillas.js crear
 node servidor/plantillas.js estado
 ```
 
-El primero manda los dos textos a revisión de Meta. La revisión puede tardar hasta 24 horas. El segundo dice si ya están aprobados. No está confirmado que la cuenta de prueba acepte plantillas propias: si las rechaza, lo vemos con el error que devuelva.
+El primero manda los dos textos a revisión de Meta: el de los turnos y el de vacunas y antiparasitarios. Los dos terminan con "Respondé BAJA para no recibir más avisos.", que el programa atiende solo. La revisión puede tardar hasta 24 horas. El segundo dice si ya están aprobados. No está confirmado que la cuenta de prueba acepte plantillas propias: si las rechaza, lo vemos con el error que devuelva.
 
 ## 5. Probar el envío solo
 
@@ -56,7 +56,7 @@ El primero manda los dos textos a revisión de Meta. La revisión puede tardar h
 2. Si el programa estaba abierto, cerrá su ventana. Si no, sigue con el modo anterior.
 3. Doble clic en `iniciar.cmd`. Se abre la app.
 4. Poné el nombre de la veterinaria en Ajustes.
-5. Cargá un turno para mañana con **el mismo celular que agregaste en Meta**.
+5. Cargá un turno para mañana con **el mismo celular que agregaste en Meta**. En producción, elegí además "Sí, acepta": sin permiso no se le manda nada.
 6. A los 15 segundos sale solo.
 
 Lo que ya habías simulado no sale solo: cargá un turno nuevo.
@@ -66,5 +66,5 @@ La notebook tiene que estar prendida y con la ventana del programa abierta. El e
 ## 6. Después de que funcione
 
 - **Token de larga duración:** Business Settings → System users → Add → Assign Assets → Generate token, con los permisos `business_management`, `whatsapp_business_messaging` y `whatsapp_business_management`.
-- **Recibir respuestas:** hace falta una dirección pública con HTTPS que apunte solo al puerto 8788. En `.env` van `META_APP_SECRET` (App settings → Basic) y `META_VERIFY_TOKEN` (una palabra larga que inventás). En Meta se carga esa dirección terminada en `/webhook` y la misma palabra. Sin esto los mensajes salen, pero en la app quedan en "Enviado": no se ven "Entregado", "Leído", las fallas posteriores ni las respuestas, que **tampoco llegan a tu WhatsApp personal**.
+- **Recibir respuestas:** hace falta una dirección pública con HTTPS que apunte solo al puerto 8788. Con la instalación en un servidor ya la tenés ([INSTALACION.md](INSTALACION.md)). En `.env` van `META_APP_SECRET` (App settings → Basic) y `META_VERIFY_TOKEN` (una palabra larga que inventás). En Meta se carga esa dirección terminada en `/webhook` y la misma palabra. Sin esto los mensajes salen, pero en la app quedan en "Enviado": no se ven "Entregado", "Leído", las fallas posteriores ni las respuestas, que **tampoco llegan a tu WhatsApp personal**.
 - **Clientes reales:** número propio, costo por mensaje entregado y permiso de cada cliente para recibir avisos. No uses el número de prueba con clientes.

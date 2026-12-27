@@ -15,6 +15,7 @@ const Envios = require('../servidor/envios.js');
 const Meta = require('../servidor/meta.js');
 const Plantillas = require('../servidor/plantillas.js');
 const { crearPrograma } = require('../servidor/servidor.js');
+const { abrirBase } = require('../servidor/base.js');
 
 const RAIZ = path.join(__dirname, '..');
 // Sábado 26 de diciembre de 2026, 11:10.
@@ -87,20 +88,19 @@ async function abrir(t, { config = {}, ahora = AHORA, carpeta, ...resto } = {}) 
   p.revisar = programa.revisar;
   p.pasar = async (ms) => { p.hora = new Date(p.hora.getTime() + ms); await programa.revisar(); };
   p.leer = async () => (await fetch(`${p.app}/api/estado`)).json();
-  p.poner = async (rev, estado) => {
-    const r = await fetch(`${p.app}/api/estado`, {
-      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ rev, estado }),
-    });
+  p.mandar = async (ruta, cuerpo) => {
+    const r = await fetch(`${p.app}${ruta}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(cuerpo) });
     return { codigo: r.status, ...(await r.json()) };
   };
+  p.poner = (rev, cambios) => p.mandar('/api/cambios', { rev, cambios });
   // Como lo haría la pantalla: lee, cambia y guarda.
   p.cambiar = async (cambio) => {
     const { rev, estado } = await p.leer();
-    const r = await p.poner(rev, cambio(estado));
-    assert.equal(r.codigo, 200);
+    const r = await p.poner(rev, Core.diferencias(estado, cambio(estado)) || {});
+    assert.equal(r.codigo, 200, r.error);
     return p.leer();
   };
-  p.archivo = () => JSON.parse(fs.readFileSync(path.join(datos, 'estado.json'), 'utf8'));
+  p.archivo = () => leerBase(datos);
   p.avisar = (cuerpo, firma) => {
     const texto = typeof cuerpo === 'string' ? cuerpo : JSON.stringify(cuerpo);
     const buena = `sha256=${createHmac('sha256', SECRETO).update(texto).digest('hex')}`;
@@ -109,6 +109,15 @@ async function abrir(t, { config = {}, ahora = AHORA, carpeta, ...resto } = {}) 
     return fetch(p.webhook, { method: 'POST', headers, body: texto });
   };
   return p;
+}
+
+function leerBase(carpeta) {
+  const base = abrirBase(path.join(carpeta, 'demo.db'));
+  try {
+    return base.leer();
+  } finally {
+    base.cerrar();
+  }
 }
 
 const conLocal = (e) => ({ ...e, local: 'Veterinaria Prueba' });
@@ -167,9 +176,10 @@ async function abrirEnviado(t, opciones, cambio = conTurno()) {
 test('recorrido completo: cargar, esperar, enviar, entregar, leer y confirmar', async (t) => {
   const p = await abrir(t);
   const antes = await p.cambiar(conTurno());
-  assert.deepEqual(Object.keys(antes), ['rev', 'estado', 'envio']);
+  assert.deepEqual(Object.keys(antes), ['rev', 'estado', 'envio', 'programa']);
+  assert.deepEqual(antes.programa, { uso: 'demo', usuario: null, copia: null });
   assert.deepEqual(antes.envio, {
-    modo: 'meta', problema: null, respuestas: true, mensajes: [],
+    modo: 'meta', problema: null, respuestas: true, mensajes: [], novedades: [],
     envios: { 'turno:t14': { estado: 'espera', cuando: new Date(AHORA.getTime() + 15 * SEGUNDO).toISOString(), error: null, respuesta: null } },
   });
   await p.pasar(14 * SEGUNDO);
@@ -210,7 +220,7 @@ test('una venta usa su plantilla y queda avisada', async (t) => {
   await p.cambiar(conVenta());
   await p.pasar(15 * SEGUNDO);
   const { template } = falso.pedidos[0].cuerpo;
-  assert.equal(template.name, 'recordatorio_antiparasitario');
+  assert.equal(template.name, 'recordatorio_preventivo');
   assert.deepEqual(template.components[0].parameters.map((x) => x.text), ['Ana', 'Veterinaria Prueba', 'la pipeta 10 a 20 kg', 'Tango', '28 de diciembre']);
   const v = await p.leer();
   assert.equal(v.envio.envios['preventivo:v1'].estado, 'aceptado');
@@ -427,7 +437,7 @@ test('respeta el horario y dice a qué hora va a salir', async (t) => {
   const apertura = new Date(2026, 11, 27, 9, 0);
   v = await p.leer();
   assert.deepEqual(v.envio, {
-    modo: 'meta', problema: null, respuestas: true, mensajes: [],
+    modo: 'meta', problema: null, respuestas: true, mensajes: [], novedades: [],
     envios: { 'turno:t14': { estado: 'espera', cuando: apertura.toISOString(), error: null, respuesta: null } },
   });
   p.hora = apertura;
@@ -486,7 +496,7 @@ test('se guarda "enviando" antes de llamar; si se corta ahí, queda dudoso y no 
     return aceptar('wamid.1');
   });
   await p.pasar(15 * SEGUNDO);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(carpeta, 'estado.json'))).envios[0].estado, 'enviando');
+  assert.equal(leerBase(carpeta).envios[0].estado, 'enviando');
 
   const q = await abrir(t, { carpeta });
   await q.pasar(3600 * SEGUNDO);
@@ -682,19 +692,20 @@ test('los cambios hechos en pantalla durante el envío no se pierden', async (t)
 
 // ---------- API ----------
 
-test('PUT: 409 si otro guardó antes, 400 si los datos no sirven', async (t) => {
+test('guardar cambios: 409 si otro guardó antes, 400 si no sirven', async (t) => {
   const p = await abrir(t);
   const { rev, estado } = await p.leer();
-  assert.deepEqual(await p.poner(rev, conLocal(estado)), { codigo: 200, rev: rev + 1 });
-  const choque = await p.poner(rev, estado);
+  const cambios = Core.diferencias(estado, conLocal(estado));
+  assert.deepEqual(await p.poner(rev, cambios), { codigo: 200, rev: rev + 1 });
+  const choque = await p.poner(rev, cambios);
   assert.equal(choque.codigo, 409);
   assert.deepEqual([choque.rev, choque.estado.local, choque.envio.modo], [rev + 1, 'Veterinaria Prueba', 'meta']);
-  for (const [r, e] of [[rev + 1, null], [rev + 1, { ...estado, turnos: 5 }], ['1', estado], [undefined, estado]]) {
+  for (const [r, e] of [[rev + 1, null], [rev + 1, { poner: { turnos: 5 } }], ['1', cambios], [undefined, cambios]]) {
     assert.equal((await p.poner(r, e)).codigo, 400);
   }
-  const crudo = (body, tipo = 'application/json') => fetch(`${p.app}/api/estado`, { method: 'PUT', headers: { 'content-type': tipo }, body });
+  const crudo = (body, tipo = 'application/json') => fetch(`${p.app}/api/cambios`, { method: 'POST', headers: { 'content-type': tipo }, body });
   assert.equal((await crudo('{')).status, 400);
-  assert.equal((await crudo(JSON.stringify({ rev: rev + 1, estado }), 'text/plain')).status, 400);
+  assert.equal((await crudo(JSON.stringify({ rev: rev + 1, cambios }), 'text/plain')).status, 400);
   assert.equal((await crudo('x'.repeat(3 * 1024 * 1024 + 1)).catch(() => ({ status: 413 }))).status, 413);
   assert.equal((await p.leer()).rev, rev + 1);
 });
@@ -731,7 +742,7 @@ test('sirve la app y nada más', async (t) => {
     assert.equal(r.codigo, 200, ruta);
     assert.ok(r.texto.toLowerCase().includes(`content-type: ${tipo}`), ruta);
   }
-  for (const ruta of ['/.env', '/.env.example', '/datos/estado.json', '/servidor/servidor.js', '/.git/config', '/CLAUDE.md', '/tests/core.test.js',
+  for (const ruta of ['/.env', '/.env.example', '/datos/demo.db', '/datos/veterinaria.db', '/servidor/servidor.js', '/.git/config', '/CLAUDE.md', '/tests/core.test.js',
     '/js/../.env.example', '/js/..%2f.env.example', '/js/%2e%2e/.env.example', '/%2e%2e/%2e%2e/x', '/js/..%5c..%5c.env.example', '/js\\..\\.env.example',
     '/js/%252e%252e/.env.example', '/JS/core.js', '/js/', '/js/core.js/', '/js/core.js%00.css', '/iniciar.cmd', '//malo/.env', '/webhook']) {
     const r = await pedidoCrudo(p.puerto, ruta);
@@ -749,7 +760,7 @@ test('la clave y los secretos no aparecen en respuestas, consola ni disco; el re
   await p.pasar(15 * SEGUNDO);
   await p.avisar(escrito('m1', 'hola'));
   const { envios, vistos } = p.archivo();
-  const todo = [JSON.stringify(await p.leer()), p.consola.join('\n'), fs.readFileSync(path.join(p.carpeta, 'estado.json'), 'utf8')].join('\n');
+  const todo = [JSON.stringify(await p.leer()), p.consola.join('\n'), fs.readFileSync(path.join(p.carpeta, 'demo.db'), 'latin1')].join('\n');
   for (const secreto of [TOKEN, SECRETO, PALABRA]) assert.ok(!todo.includes(secreto));
   const registro = JSON.stringify({ envios, vistos }) + p.consola.join('\n');
   assert.doesNotMatch(registro, /5555|Ana|Tango|Te recordamos/);
@@ -963,11 +974,11 @@ test('lo que no se puede vincular va a mensajes y se saca al verlo', async (t) =
   assert.equal(v.rev, rev); // no choca con lo que se esté cargando
   assert.doesNotMatch(p.consola.join(), /3515550000|Necesito/);
 
-  const visto = (cuerpo, headers = {}, method = 'POST') => fetch(`${p.app}/api/mensajes/visto`, {
+  const visto = (cuerpo, headers = {}, method = 'POST') => fetch(`${p.app}/api/visto`, {
     method, headers: { 'content-type': 'application/json', ...headers }, ...(method === 'POST' && { body: JSON.stringify(cuerpo) }),
   });
   assert.equal((await visto({ id: 'm1' }, { origin: 'https://malo.com' })).status, 403);
-  assert.equal((await pedidoCrudo(p.puerto, '/api/mensajes/visto', { Host: 'malo.com' }, 'POST')).codigo, 403);
+  assert.equal((await pedidoCrudo(p.puerto, '/api/visto', { Host: 'malo.com' }, 'POST')).codigo, 403);
   assert.equal((await visto({ id: 'm1' }, { 'content-type': 'text/plain' })).status, 400);
   for (const mal of [null, {}, { id: 5 }, { id: '' }]) assert.equal((await visto(mal)).status, 400);
   assert.equal((await visto(null, {}, 'GET')).status, 405);
@@ -1003,8 +1014,11 @@ test('una respuesta a un turno o una venta que ya no se ve no se pierde', async 
 test('la lista de mensajes sin vincular tiene un límite: quedan los más nuevos', () => {
   let d = Envios.crearDatos(AHORA, 'sal');
   for (let i = 0; i < 205; i++) d = Envios.aplicarMensaje(d, { id: `m${i}`, de: '', contexto: '', tipo: 'texto', texto: 'x'.repeat(5000), cuando: null }, AHORA).datos;
-  assert.deepEqual([d.mensajes.length, d.mensajes.at(-1).id, d.mensajes[0].texto.length], [200, 'm204', 4096]);
-  assert.ok(Envios.cargarDatos(JSON.stringify(d)));
+  assert.deepEqual([d.mensajes.length, d.mensajes.at(-1).id, d.mensajes[0].texto.length], [50, 'm204', 4096]);
+  // El límite es por número: quien manda muchos no tapa a los demás.
+  d = Envios.aplicarMensaje(d, { id: 'otro', de: NUMERO, contexto: '', tipo: 'texto', texto: 'hola', cuando: null }, AHORA).datos;
+  assert.deepEqual([d.mensajes.length, d.mensajes[0].id], [51, 'm155']);
+  assert.ok(Envios.validarDatos(JSON.parse(JSON.stringify(d))));
 });
 
 test('un problema de la cuenta que llega por webhook frena la cola', async (t) => {
@@ -1056,16 +1070,19 @@ test('un cuerpo de más de 3 MB recibe un 413, no una conexión cortada', async 
   const p = await abrir(t);
   const mandar = (puerto, ruta, headers) => new Promise((listo, mal) => {
     const parte = Buffer.alloc(1024 * 1024, 120);
-    const pedido = http.request({ port: puerto, path: ruta, method: ruta === '/webhook' ? 'POST' : 'PUT', agent: false, headers }, (r) => { r.resume(); listo(r.statusCode); });
+    const pedido = http.request({ port: puerto, path: ruta, method: 'POST', agent: false, headers }, (r) => { r.resume(); listo(r.statusCode); });
     pedido.on('error', mal);
     for (let i = 0; i < 5; i++) pedido.write(parte);
     pedido.end();
   });
   const conLargo = { 'content-type': 'application/json', 'content-length': 5 * 1024 * 1024 };
   const { port } = new URL(p.webhook);
-  assert.equal(await mandar(port, '/webhook', {}), 413);
-  assert.equal(await mandar(port, '/webhook', conLargo), 413);
-  assert.equal(await mandar(p.puerto, '/api/estado', conLargo), 413);
+  const conFirma = { 'x-hub-signature-256': `sha256=${'0'.repeat(64)}` };
+  assert.equal(await mandar(port, '/webhook', conFirma), 413);
+  assert.equal(await mandar(port, '/webhook', { ...conLargo, ...conFirma }), 413);
+  assert.equal(await mandar(p.puerto, '/api/cambios', conLargo), 413);
+  // Sin firma ni se lee.
+  assert.equal((await pedidoCrudo(port, '/webhook', conLargo, 'POST')).codigo, 403);
 });
 
 // ---------- Datos guardados ----------
@@ -1086,28 +1103,25 @@ test('un archivo roto se copia antes de empezar de nuevo', async (t) => {
 });
 
 test('si no se puede guardar, no manda y lo dice', async (t) => {
-  const p = await abrir(t);
+  let lleno = false;
+  const p = await abrir(t, { alGuardar: () => { if (lleno) throw new Error('lleno'); } });
   await p.cambiar(conTurno());
-  const original = fs.renameSync;
-  t.after(() => { fs.renameSync = original; });
-  fs.renameSync = () => { throw Object.assign(new Error('lleno'), { code: 'ENOSPC' }); };
+  lleno = true;
   await p.pasar(15 * SEGUNDO);
   assert.equal(falso.pedidos.length, 0);
   assert.match((await p.leer()).envio.problema, /No se pudo guardar/);
-  fs.renameSync = original;
+  lleno = false;
   await p.revisar();
   assert.equal(falso.pedidos.length, 1);
   assert.equal((await p.leer()).envio.problema, null);
 });
 
 test('si el disco falla justo al terminar un envío, lo vuelve a guardar solo', async (t) => {
-  const original = fs.renameSync;
-  t.after(() => { fs.renameSync = original; });
-  const fallar = () => { throw Object.assign(new Error('lleno'), { code: 'ENOSPC' }); };
+  let lleno = false;
   const enviarSinDisco = async () => {
-    const p = await abrir(t);
+    const p = await abrir(t, { alGuardar: () => { if (lleno) throw new Error('lleno'); } });
     await p.cambiar(conTurno());
-    falso.respuestas.push(() => { fs.renameSync = fallar; return aceptar('wamid.1'); });
+    falso.respuestas.push(() => { lleno = true; return aceptar('wamid.1'); });
     await p.pasar(15 * SEGUNDO);
     assert.equal(p.archivo().envios[0].estado, 'enviando');
     return p;
@@ -1115,13 +1129,13 @@ test('si el disco falla justo al terminar un envío, lo vuelve a guardar solo', 
   const p = await enviarSinDisco();
   await p.pasar(SEGUNDO);
   assert.match((await p.leer()).envio.problema, /No se pudo guardar/);
-  fs.renameSync = original;
+  lleno = false;
   await p.pasar(SEGUNDO);
   assert.deepEqual([p.archivo().envios[0].estado, (await p.leer()).envio.problema, falso.pedidos.length], ['aceptado', null, 1]);
 
   // Y si se cierra antes de la próxima pasada, prueba una última vez.
   const q = await enviarSinDisco();
-  fs.renameSync = original;
+  lleno = false;
   await q.cerrar();
   assert.equal(q.archivo().envios[0].estado, 'aceptado');
 });
